@@ -1,5 +1,5 @@
 name: dart_git
-description: "A new Flutter package project."
+description: "Git object serialization and interchangeable native-Git or pure-Dart repository backends."
 version: 0.0.1
 homepage:
 

@@ -1,39 +1,50 @@
-<!--
-This README describes the package. If you publish this package to pub.dev,
-this README's contents appear on the landing page for your package.
+# dart_git
 
-For information about how to write a good package README, see the guide for
-[writing package pages](https://dart.dev/tools/pub/writing-package-pages).
-
-For general information about developing packages, see the Dart guide for
-[creating packages](https://dart.dev/guides/libraries/create-packages)
-and the Flutter guide for
-[developing packages and plugins](https://flutter.dev/to/develop-packages).
--->
-
-TODO: Put a short description of the package here that helps potential users
-know whether this package might be useful for them.
+A Dart library for Git object serialization and repository object storage. The
+same `GitRepository` API can use either a pure-Dart loose-object backend or an
+installed native `git` executable.
 
 ## Features
 
-TODO: List what your package can do. Maybe include images, gifs, or videos.
+- Serialize Git blobs, trees, commits, and annotated tags.
+- Initialize and open SHA-1 repositories.
+- Write and read loose Git objects using interchangeable backends.
+- Use native Git when available, or store objects using Dart filesystem and zlib
+  APIs without a Git executable.
 
 ## Getting started
 
-TODO: List prerequisites and provide or point to information on how to
-start using the package.
-
-## Usage
-
-TODO: Include short and useful examples for package users. Add longer examples
-to `/example` folder.
+Add `dart_git` as a dependency. The default backend is pure Dart, so no native
+Git installation is required:
 
 ```dart
-const like = 'sample';
+import 'dart:io';
+
+import 'package:dart_git/dart_git.dart';
+
+Future<void> main() async {
+  final repository = await GitRepository.init(Directory('my_repo'));
+  final blob = GitBlob.text('Hello, Git!\n');
+  final id = await repository.writeObject(blob);
+  final stored = await repository.readObject(id);
+
+  print('$id: ${stored?.type}');
+}
 ```
 
-## Additional information
+## Select the native Git backend
 
-TODO: Tell users more about the package: where to find more information, how to
-contribute to the package, how to file issues, what response they can expect
-from the package authors, and more.
+Pass `GitBackendType.native` to delegate repository initialization and object
+I/O to the installed `git` command:
+
+```dart
+final repository = await GitRepository.init(
+  Directory('my_repo'),
+  backend: GitBackendType.native,
+);
+```
+
+`GitRepository.open(directory, backend: ...)` opens an existing repository.
+Both backends currently support SHA-1 repositories and loose object read/write;
+working-tree commands, refs/branches, packfiles, and SHA-256 repositories are
+not implemented yet.

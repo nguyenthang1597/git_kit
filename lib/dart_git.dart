@@ -12,3 +12,8 @@ export 'src/objects/git_object_type.dart';
 export 'src/objects/tag.dart';
 export 'src/objects/tree.dart';
 export 'src/objects/tree_entry.dart';
+// Repository backends
+export 'src/repository/dart_git_backend.dart';
+export 'src/repository/git_backend.dart';
+export 'src/repository/git_repository.dart';
+export 'src/repository/native_git_backend.dart';

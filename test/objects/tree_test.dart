@@ -21,8 +21,8 @@ void main() {
 
     expect(bytes.take(10).toList(), '100644 REA'.codeUnits);
 
-    expect(bytes[14], 0);
-    expect(bytes.length, 7 + 1 + 20);
+    expect(bytes[16], 0);
+    expect(bytes.length, 16 + 1 + 20);
   });
 
   test('sorts entries', () {
