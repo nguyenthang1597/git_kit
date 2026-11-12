@@ -24,7 +24,7 @@ tests in this repository; it does not imply full Git compatibility.
       unsupported formats, malformed objects, and native Git process failures.
 - [x] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and
       `GitTag` instances, with malformed-object validation and round-trip tests.
-- [ ] Test malformed/corrupt loose objects, missing IDs, binary data, empty
+- [x] Test malformed/corrupt loose objects, missing IDs, binary data, empty
       objects, repeated writes, and concurrent writes.
 - [ ] Make native-backend tests portable when Git is not installed (explicitly
       skip/report the native tests rather than silently returning).

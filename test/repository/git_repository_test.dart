@@ -149,23 +149,83 @@ void main() {
     );
   });
 
-  test('reports corrupt loose objects with a typed error', () async {
+  test('round-trips empty and binary blobs through loose storage', () async {
     final repository = await GitRepository.init(temporaryDirectory);
-    final id = GitObjectId.parse('0000000000000000000000000000000000000002');
-    final objectFile = File(
-      '${temporaryDirectory.path}/.git/objects/${id.hex.substring(0, 2)}/'
-      '${id.hex.substring(2)}',
-    );
-    await objectFile.parent.create(recursive: true);
-    await objectFile.writeAsBytes(
-      ZLibEncoder().convert('bad object'.codeUnits),
-    );
+    final blobs = [
+      GitBlob([]),
+      GitBlob([0, 255, 128, 1, 0]),
+    ];
 
-    await expectLater(
-      repository.readObject(id),
-      throwsA(isA<GitObjectFormatException>()),
-    );
+    for (final blob in blobs) {
+      final id = await repository.writeObject(blob);
+      final stored = await repository.requireObject(id);
+      expect(stored.content, blob.content);
+      expect((await repository.requireTypedObject(id)).encode(), blob.encode());
+    }
   });
+
+  test('repeated and concurrent writes are safe', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final blob = GitBlob.text('same content');
+    final firstId = await repository.writeObject(blob);
+    final secondId = await repository.writeObject(blob);
+    expect(secondId, firstId);
+
+    final concurrentIds = await Future.wait(
+      List<Future<GitObjectId>>.generate(
+        32,
+        (_) => repository.writeObject(blob),
+      ),
+    );
+    expect(concurrentIds, everyElement(firstId));
+    expect((await repository.requireObject(firstId)).content, blob.content);
+  });
+
+  test(
+    'reports malformed and corrupt loose objects with typed errors',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      final malformedObjects = <(GitObjectId, List<int>)>[
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000002'),
+          [0, 1, 2],
+        ),
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000003'),
+          ZLibEncoder().convert('no header'.codeUnits),
+        ),
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000004'),
+          ZLibEncoder().convert([
+            ...'unknown 1'.codeUnits,
+            0,
+            ...'x'.codeUnits,
+          ]),
+        ),
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000005'),
+          ZLibEncoder().convert([...'blob x'.codeUnits, 0, 120]),
+        ),
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000006'),
+          ZLibEncoder().convert([...'blob 2'.codeUnits, 0, 120]),
+        ),
+        (
+          GitObjectId.parse('0000000000000000000000000000000000000007'),
+          ZLibEncoder().convert([...'blob 1'.codeUnits, 0, 120]),
+        ),
+      ];
+
+      for (final (id, compressedObject) in malformedObjects) {
+        await _writeLooseObjectFile(temporaryDirectory, id, compressedObject);
+        await expectLater(
+          repository.readObject(id),
+          throwsA(isA<GitObjectFormatException>()),
+          reason: 'Malformed object $id should be rejected',
+        );
+      }
+    },
+  );
 
   test('wraps native process launch failures in a typed error', () async {
     final backend = NativeGitBackend(
@@ -246,4 +306,17 @@ void main() {
       expect(stored?.content, blob.content);
     },
   );
+}
+
+Future<void> _writeLooseObjectFile(
+  Directory repositoryDirectory,
+  GitObjectId id,
+  List<int> contents,
+) async {
+  final objectFile = File(
+    '${repositoryDirectory.path}/.git/objects/${id.hex.substring(0, 2)}/'
+    '${id.hex.substring(2)}',
+  );
+  await objectFile.parent.create(recursive: true);
+  await objectFile.writeAsBytes(contents);
 }
