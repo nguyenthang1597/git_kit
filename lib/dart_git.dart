@@ -1,5 +1,3 @@
-library dart_git;
-
 export 'src/core/git_file_mode.dart';
 // Core
 export 'src/core/git_object_id.dart';

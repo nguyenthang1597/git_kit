@@ -8,7 +8,7 @@ import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
 class GitRepository {
-  GitRepository._(this.backend);
+  new _(this.backend);
 
   /// Initializes a repository at [directory].
   ///
@@ -60,15 +60,22 @@ class GitRepository {
   Future<GitObjectId> writeObject(GitObject object) =>
       backend.writeObject(object);
 
+  /// Reads the last local config value for [key], or returns `null` if unset.
+  Future<String?> getConfig(String key) => backend.getConfig(key);
+
+  /// Sets a local config value, replacing any existing values for [key].
+  Future<void> setConfig(String key, String value) =>
+      backend.setConfig(key, value);
+
   static Future<bool> _hasRepositoryMarker(Directory directory) async {
     final gitEntry = '${directory.path}${Platform.pathSeparator}.git';
-    if (await Directory(gitEntry).exists() || await File(gitEntry).exists()) {
+    if (Directory(gitEntry).existsSync() || File(gitEntry).existsSync()) {
       return true;
     }
-    return await File('${directory.path}${Platform.pathSeparator}HEAD')
-            .exists() &&
-        await Directory('${directory.path}${Platform.pathSeparator}objects')
-            .exists();
+    return File('${directory.path}${Platform.pathSeparator}HEAD')
+            .existsSync() &&
+        Directory('${directory.path}${Platform.pathSeparator}objects')
+            .existsSync();
   }
 
   static GitBackend _createBackend(Directory directory, GitBackendType type) {

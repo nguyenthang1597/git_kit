@@ -6,20 +6,21 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
+import 'package:dart_git/src/repository/git_config.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
 class DartGitBackend implements GitBackend {
-  DartGitBackend({required this.directory});
+  new({required this.directory});
 
   final Directory directory;
 
   Directory get _worktreeGitDirectory => Directory('${directory.path}/.git');
 
   Future<Directory?> _resolveGitDirectory() async {
-    if (await _worktreeGitDirectory.exists()) return _worktreeGitDirectory;
+    if (_worktreeGitDirectory.existsSync()) return _worktreeGitDirectory;
 
     final gitFile = File(_worktreeGitDirectory.path);
-    if (await gitFile.exists()) {
+    if (gitFile.existsSync()) {
       final content = (await gitFile.readAsString()).trim();
       final match = RegExp(r'^gitdir:\s*(.+)$').firstMatch(content);
       if (match == null) return null;
@@ -28,12 +29,12 @@ class DartGitBackend implements GitBackend {
           ? gitDirPath
           : '${directory.path}${Platform.pathSeparator}$gitDirPath';
       final gitDir = Directory(resolvedPath);
-      return await gitDir.exists() ? gitDir : null;
+      return gitDir.existsSync() ? gitDir : null;
     }
 
     final headFile = File('${directory.path}/HEAD');
     final objectsDirectory = Directory('${directory.path}/objects');
-    if (await headFile.exists() && await objectsDirectory.exists()) {
+    if (headFile.existsSync() && objectsDirectory.existsSync()) {
       return directory;
     }
     return null;
@@ -44,21 +45,33 @@ class DartGitBackend implements GitBackend {
     if (gitDirectory == null) {
       throw StateError('Not a Git repository: ${directory.path}');
     }
-    return _objectStoreDirectory(gitDirectory);
+    return await _objectStoreDirectory(gitDirectory);
   }
 
-  Future<Directory> _objectStoreDirectory(Directory gitDirectory) async {
+  Future<Directory> _commonGitDirectory(Directory gitDirectory) async {
     final commonDirectoryFile = File('${gitDirectory.path}/commondir');
-    if (!await commonDirectoryFile.exists()) {
-      return Directory('${gitDirectory.path}/objects');
-    }
+    if (!commonDirectoryFile.existsSync()) return gitDirectory;
 
     final commonDirectoryPath = (await commonDirectoryFile.readAsString())
         .trim();
     final resolvedPath = _isAbsolutePath(commonDirectoryPath)
         ? commonDirectoryPath
         : '${gitDirectory.path}${Platform.pathSeparator}$commonDirectoryPath';
-    return Directory('$resolvedPath${Platform.pathSeparator}objects');
+    return Directory(resolvedPath);
+  }
+
+  Future<Directory> _objectStoreDirectory(Directory gitDirectory) async {
+    final commonDirectory = await _commonGitDirectory(gitDirectory);
+    return Directory('${commonDirectory.path}/objects');
+  }
+
+  Future<File> _configFile() async {
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) {
+      throw StateError('Not a Git repository: ${directory.path}');
+    }
+    final commonDirectory = await _commonGitDirectory(gitDirectory);
+    return File('${commonDirectory.path}/config');
   }
 
   @override
@@ -72,11 +85,11 @@ class DartGitBackend implements GitBackend {
     await Directory('${_worktreeGitDirectory.path}/refs/tags')
         .create(recursive: true);
     final headFile = File('${_worktreeGitDirectory.path}/HEAD');
-    if (!await headFile.exists()) {
+    if (!headFile.existsSync()) {
       await headFile.writeAsString('ref: refs/heads/main\n', flush: true);
     }
     final configFile = File('${_worktreeGitDirectory.path}/config');
-    if (!await configFile.exists()) {
+    if (!configFile.existsSync()) {
       await configFile.writeAsString(
         '[core]\n'
         '\trepositoryformatversion = 0\n'
@@ -93,8 +106,30 @@ class DartGitBackend implements GitBackend {
     final gitDirectory = await _resolveGitDirectory();
     if (gitDirectory == null) return false;
     final objectDirectory = await _objectStoreDirectory(gitDirectory);
-    return await File('${gitDirectory.path}/HEAD').exists() &&
-        await objectDirectory.exists();
+    return File('${gitDirectory.path}/HEAD').existsSync() &&
+        objectDirectory.existsSync();
+  }
+
+  @override
+  Future<String?> getConfig(String key) async {
+    final parsedKey = GitConfigKey.parse(key);
+    final configFile = await _configFile();
+    if (!configFile.existsSync()) return null;
+    return DartGitConfigDocument.getValue(
+      await configFile.readAsString(),
+      parsedKey,
+    );
+  }
+
+  @override
+  Future<void> setConfig(String key, String value) async {
+    final parsedKey = GitConfigKey.parse(key);
+    final configFile = await _configFile();
+    final original = configFile.existsSync()
+        ? await configFile.readAsString()
+        : '';
+    final updated = DartGitConfigDocument.setValue(original, parsedKey, value);
+    await configFile.writeAsString(updated, flush: true);
   }
 
   @override
@@ -105,7 +140,7 @@ class DartGitBackend implements GitBackend {
       '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
       '${id.hex.substring(2)}',
     );
-    if (!await file.exists()) return null;
+    if (!file.existsSync()) return null;
 
     final serialized = Uint8List.fromList(
       ZLibDecoder().convert(await file.readAsBytes()),
@@ -143,10 +178,10 @@ class DartGitBackend implements GitBackend {
       '${id.hex.substring(2)}',
     );
     await file.parent.create(recursive: true);
-    if (await file.exists()) return id;
+    if (file.existsSync()) return id;
 
     final temporary = File(
-      '${file.path}.tmp-${pid}-'
+      '${file.path}.tmp-$pid-'
       '${DateTime.now().microsecondsSinceEpoch}',
     );
     try {
@@ -154,9 +189,9 @@ class DartGitBackend implements GitBackend {
       await temporary.rename(file.path);
     } on FileSystemException {
       // A concurrent writer may have installed the same content-addressed file.
-      if (!await file.exists()) rethrow;
+      if (!file.existsSync()) rethrow;
     } finally {
-      if (await temporary.exists()) await temporary.delete();
+      if (temporary.existsSync()) await temporary.delete();
     }
     return id;
   }

@@ -13,7 +13,7 @@ void main() {
   });
 
   tearDown(() async {
-    if (await temporaryDirectory.exists()) {
+    if (temporaryDirectory.existsSync()) {
       await temporaryDirectory.delete(recursive: true);
     }
   });
@@ -34,6 +34,37 @@ void main() {
       backend: GitBackendType.native,
     );
     expect((await nativeRepository.readObject(id))?.content, blob.content);
+  });
+
+  test('reads and updates local config in the pure-Dart backend', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    expect(await repository.getConfig('core.repositoryformatversion'), '0');
+
+    await repository.setConfig('user.name', 'Dart "User"');
+    await repository.setConfig(
+      'remote.origin.url',
+      'https://example.test/repo',
+    );
+    expect(await repository.getConfig('user.name'), 'Dart "User"');
+    expect(
+      await repository.getConfig('remote.origin.url'),
+      'https://example.test/repo',
+    );
+
+    await GitRepository.init(temporaryDirectory);
+    expect(await repository.getConfig('user.name'), 'Dart "User"');
+    expect(await repository.getConfig('core.repositoryformatversion'), '0');
+  });
+
+  test('reads and updates local config in the native backend', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    await repository.setConfig('user.name', 'Native User');
+
+    expect(await repository.getConfig('user.name'), 'Native User');
+    expect(await repository.getConfig('missing.key'), isNull);
   });
 
   test('opens a repository when called from a nested directory', () async {
@@ -58,11 +89,11 @@ void main() {
     );
     await worktreeGitDirectory.create(recursive: true);
     await File('${worktreeGitDirectory.path}/HEAD')
-        .writeAsString('ref: refs/heads/main\\n');
+        .writeAsString('ref: refs/heads/main\n');
     await File('${worktreeGitDirectory.path}/commondir')
-        .writeAsString('../..\\n');
+        .writeAsString('../..\n');
     await File('${linkedWorktree.path}/.git')
-        .writeAsString('gitdir: ${worktreeGitDirectory.path}\\n');
+        .writeAsString('gitdir: ${worktreeGitDirectory.path}\n');
 
     final opened = await GitRepository.open(linkedWorktree);
     expect((await opened.readObject(id))?.content, blob.content);
@@ -73,7 +104,7 @@ void main() {
     await Directory('${bareDirectory.path}/objects').create(recursive: true);
     await Directory('${bareDirectory.path}/refs/heads').create(recursive: true);
     await File('${bareDirectory.path}/HEAD')
-        .writeAsString('ref: refs/heads/main\\n');
+        .writeAsString('ref: refs/heads/main\n');
 
     final repository = await GitRepository.open(bareDirectory);
     final blob = GitBlob.text('bare repository');

@@ -18,8 +18,8 @@ tests in this repository; it does not imply full Git compatibility.
 - [x] Define and document supported repository layouts: `.git` directories,
       `.git` files/linked worktrees, bare repository roots, and repository
       discovery from nested paths.
-- [ ] Add repository configuration reading/writing and preserve existing config
-      during initialization.
+- [x] Add local repository configuration reading/writing and preserve existing
+      config during initialization.
 - [ ] Add a typed error model for invalid repositories, missing objects,
       unsupported formats, and native Git process failures.
 - [ ] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and

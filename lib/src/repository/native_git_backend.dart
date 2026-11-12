@@ -6,10 +6,11 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
+import 'package:dart_git/src/repository/git_config.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
-  NativeGitBackend({required this.directory});
+  new({required this.directory});
 
   final Directory directory;
 
@@ -21,7 +22,7 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Future<bool> get isRepository async {
-    if (!await directory.exists()) return false;
+    if (!directory.existsSync()) return false;
     final result = await Process.run(
       'git',
       ['-C', directory.path, 'rev-parse', '--git-dir'],
@@ -29,6 +30,47 @@ class NativeGitBackend implements GitBackend {
       stderrEncoding: utf8,
     );
     return result.exitCode == 0;
+  }
+
+  @override
+  Future<String?> getConfig(String key) async {
+    final parsedKey = GitConfigKey.parse(key);
+    final result = await _runGit([
+      'config',
+      '--local',
+      '--null',
+      '--get-all',
+      parsedKey.canonicalName,
+    ], checkExitCode: false);
+    final output = result.stdout as String;
+    if (result.exitCode == 1 && output.isEmpty) return null;
+    if (result.exitCode != 0) {
+      throw ProcessException(
+        'git',
+        ['config', '--local', '--null', '--get-all', parsedKey.canonicalName],
+        result.stderr as String,
+        result.exitCode,
+      );
+    }
+
+    final values = output.split('\x00');
+    if (values.isNotEmpty && values.last.isEmpty) values.removeLast();
+    return values.isEmpty ? null : values.last;
+  }
+
+  @override
+  Future<void> setConfig(String key, String value) async {
+    if (value.contains('\x00')) {
+      throw ArgumentError.value(value, 'value', 'Cannot contain NUL');
+    }
+    final parsedKey = GitConfigKey.parse(key);
+    await _runGit([
+      'config',
+      '--local',
+      '--replace-all',
+      parsedKey.canonicalName,
+      value,
+    ]);
   }
 
   @override

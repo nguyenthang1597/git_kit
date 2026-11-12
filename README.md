@@ -56,6 +56,12 @@ the bare repository root. `GitRepository.init` currently creates a non-bare
 worktree repository. `GIT_DIR` environment overrides and alternate object
 stores are not handled by the pure-Dart backend.
 
+Both backends also expose `getConfig(key)` and `setConfig(key, value)` for local
+repository configuration. The pure-Dart backend preserves unrelated config
+lines and supports standard sections, quoted subsections, and common quoted-value
+escapes; it retains but does not evaluate includes. Configuration changes are
+not currently synchronized across concurrent pure-Dart writers.
+
 Both backends currently support SHA-1 repositories and loose object read/write;
 working-tree commands, refs/branches, packfiles, and SHA-256 repositories are
 not implemented yet.
