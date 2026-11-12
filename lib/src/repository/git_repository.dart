@@ -5,6 +5,7 @@ import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
@@ -101,6 +102,26 @@ class GitRepository {
   /// Deletes a direct ref and returns `false` if it is absent.
   Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) =>
       backend.deleteRef(name, expectedOld: expectedOld);
+
+  /// Returns a ref's symbolic target, or `null` when it is direct/unset.
+  Future<String?> readSymbolicRef(String name) => backend.readSymbolicRef(name);
+
+  /// Resolves symbolic refs to an object ID, or returns `null` if unborn.
+  Future<GitObjectId?> resolveRef(String name) => backend.resolveRef(name);
+
+  /// Reads whether HEAD is attached to a ref or detached at an object.
+  Future<GitHead> readHead() => backend.readHead();
+
+  /// Sets a symbolic ref to another ref name.
+  Future<void> setSymbolicRef(String name, String target) =>
+      backend.setSymbolicRef(name, target);
+
+  /// Points HEAD at a symbolic ref, including an unborn branch.
+  Future<void> setHeadSymbolic(String target) =>
+      backend.setSymbolicRef('HEAD', target);
+
+  /// Detaches HEAD at an existing object.
+  Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
 
   static Future<bool> _hasRepositoryMarker(Directory directory) async {
     final gitEntry = '${directory.path}${Platform.pathSeparator}.git';

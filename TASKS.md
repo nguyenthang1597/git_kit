@@ -35,7 +35,8 @@ tests in this repository; it does not imply full Git compatibility.
 
 - [x] Read, create, update, and delete loose refs safely using lock files and
       expected-old checks.
-- [ ] Resolve symbolic refs and `HEAD`; support detached HEAD.
+- [x] Resolve symbolic refs and `HEAD`; support unborn branches and detached
+      HEAD.
 - [ ] Add branch and tag listing/creation/deletion APIs.
 - [ ] Add reflog support or document that reflogs are not maintained by the
       pure-Dart backend.

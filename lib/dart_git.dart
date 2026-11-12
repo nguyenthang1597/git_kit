@@ -14,5 +14,6 @@ export 'src/objects/tree_entry.dart';
 export 'src/repository/dart_git_backend.dart';
 export 'src/repository/git_backend.dart';
 export 'src/repository/git_exception.dart';
+export 'src/repository/git_head.dart';
 export 'src/repository/git_repository.dart';
 export 'src/repository/native_git_backend.dart';

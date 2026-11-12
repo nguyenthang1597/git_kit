@@ -194,6 +194,16 @@ void main() {
     expect(GitObjectId.parse(await runGit(['rev-parse', branch])), treeId);
     expect(await repository.deleteRef(branch, expectedOld: treeId), isTrue);
     expect(await repository.readRef(branch), isNull);
+
+    final head = await repository.readHead();
+    expect(head.target, 'refs/heads/main');
+    expect(head.objectId, commitId);
+    await repository.setHeadDetached(commitId);
+    final detachedHead = await repository.readHead();
+    expect(detachedHead.isDetached, isTrue);
+    expect(detachedHead.objectId, commitId);
+    await repository.setHeadSymbolic('refs/heads/main');
+    expect((await repository.readHead()).target, 'refs/heads/main');
   }, skip: nativeGitSkip);
 
   test('reads, creates, updates, and deletes loose refs safely', () async {
@@ -252,6 +262,39 @@ void main() {
     final results = await Future.wait([tryCreate(), tryCreate()]);
     expect(results.where((created) => created), hasLength(1));
     expect(await repository.readRef('refs/heads/race'), id);
+  });
+
+  test('resolves symbolic refs, unborn HEAD, and detached HEAD', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final unbornHead = await repository.readHead();
+    expect(unbornHead.target, 'refs/heads/main');
+    expect(unbornHead.objectId, isNull);
+    expect(unbornHead.isUnborn, isTrue);
+
+    final id = await repository.writeObject(GitBlob.text('head target'));
+    await repository.createRef('refs/heads/main', id);
+    await repository.setSymbolicRef('refs/heads/alias', 'refs/heads/main');
+    expect(
+      await repository.readSymbolicRef('refs/heads/alias'),
+      'refs/heads/main',
+    );
+    expect(await repository.resolveRef('refs/heads/alias'), id);
+    await repository.setHeadSymbolic('refs/heads/alias');
+    expect((await repository.readHead()).objectId, id);
+
+    await repository.setSymbolicRef('refs/heads/cycle-a', 'refs/heads/cycle-b');
+    await repository.setSymbolicRef('refs/heads/cycle-b', 'refs/heads/cycle-a');
+    await expectLater(
+      repository.resolveRef('refs/heads/cycle-a'),
+      throwsA(isA<GitReferenceFormatException>()),
+    );
+
+    await repository.setHeadDetached(id);
+    final detachedHead = await repository.readHead();
+    expect(detachedHead.isDetached, isTrue);
+    expect(detachedHead.target, isNull);
+    expect(detachedHead.objectId, id);
+    expect(await repository.resolveRef('HEAD'), id);
   });
 
   test('throws typed errors for repository and object failures', () async {

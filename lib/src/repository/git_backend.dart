@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
+import 'package:dart_git/src/repository/git_head.dart';
 
 /// Selects whether repository operations are performed by Git or Dart.
 enum GitBackendType { dart, native }
@@ -49,6 +50,21 @@ abstract interface class GitBackend {
 
   /// Deletes an existing ref; returns `false` when it is absent.
   Future<bool> deleteRef(String name, {GitObjectId? expectedOld});
+
+  /// Returns a ref's symbolic target, or `null` if it is direct/unset.
+  Future<String?> readSymbolicRef(String name);
+
+  /// Resolves direct and symbolic refs, returning `null` when unresolved.
+  Future<GitObjectId?> resolveRef(String name);
+
+  /// Reads the current symbolic or detached HEAD state.
+  Future<GitHead> readHead();
+
+  /// Sets a symbolic ref to another ref name.
+  Future<void> setSymbolicRef(String name, String target);
+
+  /// Sets HEAD to an object ID, detaching it from a branch.
+  Future<void> setHeadDetached(GitObjectId id);
 
   /// Writes [object] and returns its object ID.
   Future<GitObjectId> writeObject(GitObject object);

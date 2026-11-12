@@ -8,6 +8,7 @@ import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git object storage delegated to the installed `git` executable.
@@ -182,6 +183,96 @@ class NativeGitBackend implements GitBackend {
       rethrow;
     }
     return true;
+  }
+
+  @override
+  Future<String?> readSymbolicRef(String name) async {
+    _validateRefOrHead(name);
+    final result = await _runGit([
+      'symbolic-ref',
+      '--quiet',
+      name,
+    ], checkExitCode: false);
+    if (result.exitCode == 0) {
+      final target = (result.stdout as String).trim();
+      _validateRefOrHead(target);
+      return target;
+    }
+    if (result.exitCode == 1) return null;
+    throw GitProcessException(
+      arguments: ['symbolic-ref', '--quiet', name],
+      stderr: result.stderr as String,
+      exitCode: result.exitCode,
+    );
+  }
+
+  @override
+  Future<GitObjectId?> resolveRef(String name) async {
+    _validateRefOrHead(name);
+    final result = await _runGit([
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      name,
+    ], checkExitCode: false);
+    if (result.exitCode == 1) return null;
+    if (result.exitCode != 0) {
+      throw GitProcessException(
+        arguments: [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          '--end-of-options',
+          name,
+        ],
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
+      );
+    }
+    try {
+      return GitObjectId.parse((result.stdout as String).trim());
+    } on FormatException catch (error) {
+      throw GitReferenceFormatException(
+        name,
+        'Malformed object ID returned by Git: ${error.message}',
+      );
+    }
+  }
+
+  @override
+  Future<GitHead> readHead() async {
+    final target = await readSymbolicRef('HEAD');
+    if (target != null) {
+      return GitHead(target: target, objectId: await resolveRef(target));
+    }
+    final objectId = await resolveRef('HEAD');
+    if (objectId == null) {
+      throw const GitReferenceFormatException(
+        'HEAD',
+        'HEAD is missing or points to a missing object.',
+      );
+    }
+    return GitHead(target: null, objectId: objectId);
+  }
+
+  @override
+  Future<void> setSymbolicRef(String name, String target) async {
+    _validateRefOrHead(name);
+    _validateRefOrHead(target);
+    await _runGit(['symbolic-ref', '--force', name, target]);
+  }
+
+  @override
+  Future<void> setHeadDetached(GitObjectId id) async {
+    requireSha1RefId(id);
+    if (await readObject(id) == null) throw GitObjectNotFoundException(id);
+    await _runGit(['update-ref', '--no-deref', 'HEAD', id.hex]);
+  }
+
+  static void _validateRefOrHead(String name) {
+    if (name == 'HEAD') return;
+    GitReferenceName.validate(name);
   }
 
   @override

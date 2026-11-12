@@ -8,6 +8,7 @@ import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
@@ -136,9 +137,107 @@ class DartGitBackend implements GitBackend {
 
   @override
   Future<GitObjectId?> readRef(String name) async {
-    final referenceFile = await _referenceFile(name);
+    GitReferenceName.validate(name);
+    final value = await _readRefValue(name);
+    if (value?.symbolicTarget != null) {
+      throw UnsupportedGitFormatException(
+        'Symbolic reference "$name" must be resolved with resolveRef.',
+      );
+    }
+    return value?.objectId;
+  }
+
+  @override
+  Future<String?> readSymbolicRef(String name) async {
+    _validateRefOrHead(name);
+    return (await _readRefValue(name, allowHead: true))?.symbolicTarget;
+  }
+
+  @override
+  Future<GitObjectId?> resolveRef(String name) async {
+    _validateRefOrHead(name);
+    final visited = <String>{};
+    var current = name;
+    while (true) {
+      if (!visited.add(current)) {
+        throw GitReferenceFormatException(
+          current,
+          'Symbolic reference cycle detected.',
+        );
+      }
+      final value = await _readRefValue(current, allowHead: current == 'HEAD');
+      if (value == null) return null;
+      if (value.objectId != null) return value.objectId;
+      current = value.symbolicTarget!;
+    }
+  }
+
+  @override
+  Future<GitHead> readHead() async {
+    final value = await _readRefValue('HEAD', allowHead: true);
+    if (value == null) {
+      throw const GitReferenceFormatException('HEAD', 'HEAD is missing.');
+    }
+    final target = value.symbolicTarget;
+    if (target != null) {
+      return GitHead(target: target, objectId: await resolveRef(target));
+    }
+    return GitHead(target: null, objectId: value.objectId);
+  }
+
+  @override
+  Future<void> setSymbolicRef(String name, String target) async {
+    _validateRefOrHead(name);
+    _validateRefOrHead(target);
+    final referenceFile = await _referenceFile(name, allowHead: true);
+    await referenceFile.parent.create(recursive: true);
+    await withLooseReferenceLock<void>(
+      name: name,
+      referenceFile: referenceFile,
+      action: (lockFile) async {
+        await lockFile.writeAsString('ref: $target\n', flush: true);
+        await lockFile.rename(referenceFile.path);
+      },
+    );
+  }
+
+  @override
+  Future<void> setHeadDetached(GitObjectId id) async {
+    requireSha1RefId(id);
+    if (await readObject(id) == null) throw GitObjectNotFoundException(id);
+    final headFile = await _referenceFile('HEAD', allowHead: true);
+    await withLooseReferenceLock<void>(
+      name: 'HEAD',
+      referenceFile: headFile,
+      action: (lockFile) async {
+        await lockFile.writeAsString('${id.hex}\n', flush: true);
+        await lockFile.rename(headFile.path);
+      },
+    );
+  }
+
+  Future<({GitObjectId? objectId, String? symbolicTarget})?> _readRefValue(
+    String name, {
+    bool allowHead = false,
+  }) async {
+    final referenceFile = await _referenceFile(name, allowHead: allowHead);
     if (!referenceFile.existsSync()) return null;
-    return _parseLooseRef(name, await referenceFile.readAsString());
+    final content = await referenceFile.readAsString();
+    if (!content.startsWith('ref:')) {
+      return (objectId: _parseLooseRef(name, content), symbolicTarget: null);
+    }
+    final match = RegExp(r'^ref: (.+)\n?$').firstMatch(content);
+    if (match == null) {
+      throw GitReferenceFormatException(name, 'Malformed symbolic reference.');
+    }
+    final target = match.group(1)!;
+    _validateRefOrHead(target);
+    return (objectId: null, symbolicTarget: target);
+  }
+
+  static void _validateRefOrHead(String name) {
+    if (name == 'HEAD') return;
+    GitReferenceName.validate(name);
   }
 
   @override
@@ -227,7 +326,14 @@ class DartGitBackend implements GitBackend {
     );
   }
 
-  Future<File> _referenceFile(String name) async {
+  Future<File> _referenceFile(String name, {bool allowHead = false}) async {
+    if (allowHead && name == 'HEAD') {
+      final gitDirectory = await _resolveGitDirectory();
+      if (gitDirectory == null) {
+        throw GitRepositoryNotFoundException(directory.path);
+      }
+      return File('${gitDirectory.path}${Platform.pathSeparator}HEAD');
+    }
     GitReferenceName.validate(name);
     final gitDirectory = await _resolveGitDirectory();
     if (gitDirectory == null) {

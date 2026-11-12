@@ -82,9 +82,12 @@ throws `GitObjectNotFoundException` instead.
 names such as `refs/heads/topic`. Ref creation/update uses lock files in pure
 Dart and Git's `update-ref` compare-and-swap behavior in the native backend.
 `updateRef`/`deleteRef` accept an `expectedOld` ID to reject stale updates.
-Symbolic refs and `HEAD` are not supported by this API yet. Pure Dart currently
+`resolveRef(name)` follows symbolic refs. `readHead()` returns a `GitHead` that
+identifies an attached, unborn, or detached HEAD; use `setHeadSymbolic(target)`
+to attach HEAD or `setHeadDetached(id)` to detach it. `readRef` remains a
+low-level direct-ref read and does not follow symbolic refs. Pure Dart currently
 reads loose refs only; native Git also sees refs stored in pack files.
 
 Both backends currently support SHA-1 repositories and loose object read/write;
-working-tree commands, symbolic refs/`HEAD`, branch listing, packfile object
-reads, and SHA-256 repositories are not implemented yet.
+working-tree commands, branch/tag listing, reflogs, packfile object reads, and
+SHA-256 repositories are not implemented yet.
