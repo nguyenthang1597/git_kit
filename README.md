@@ -62,6 +62,12 @@ lines and supports standard sections, quoted subsections, and common quoted-valu
 escapes; it retains but does not evaluate includes. Configuration changes are
 not currently synchronized across concurrent pure-Dart writers.
 
+Use `readTypedObject(id)` or `requireTypedObject(id)` to decode stored content
+into a `GitBlob`, `GitTree`, `GitCommit`, or `GitTag`; both validate object IDs
+and reject malformed or lossy representations. The typed commit/tag models do
+not yet preserve extension headers such as signatures, and tags without a tagger
+are not currently supported.
+
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
 `GitObjectFormatException`, `UnsupportedGitFormatException`, and

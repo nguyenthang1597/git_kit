@@ -36,6 +36,62 @@ void main() {
     expect((await nativeRepository.readObject(id))?.content, blob.content);
   });
 
+  test(
+    'parses stored blobs, trees, commits, and tags into typed objects',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      final blob = GitBlob.text('typed object\n');
+      final blobId = await repository.writeObject(blob);
+      final tree = GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'file.txt',
+            mode: GitFileMode.regularFile,
+            objectId: blobId,
+          ),
+        ],
+      );
+      final treeId = await repository.writeObject(tree);
+      final signature = GitSignature(
+        name: 'Dart Git',
+        email: 'dart@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      final commit = GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'initial commit\n',
+      );
+      final commitId = await repository.writeObject(commit);
+      final tag = GitTag(
+        objectId: commitId,
+        objectType: GitObjectType.commit,
+        name: 'v1.0.0',
+        tagger: signature,
+        message: 'first release\n',
+      );
+      final tagId = await repository.writeObject(tag);
+
+      final parsedBlob = await repository.readTypedObject(blobId);
+      final parsedTree = await repository.readTypedObject(treeId);
+      final parsedCommit = await repository.readTypedObject(commitId);
+      final parsedTag = await repository.readTypedObject(tagId);
+
+      expect(parsedBlob, isA<GitBlob>());
+      expect(parsedTree, isA<GitTree>());
+      expect(parsedCommit, isA<GitCommit>());
+      expect(parsedTag, isA<GitTag>());
+      expect(parsedBlob?.encode(), blob.encode());
+      expect(parsedTree?.encode(), tree.encode());
+      expect(parsedCommit?.encode(), commit.encode());
+      expect(parsedTag?.encode(), tag.encode());
+      expect(parsedCommit?.id, commitId);
+      expect(parsedTag?.id, tagId);
+    },
+  );
+
   test('reads and updates local config in the pure-Dart backend', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     expect(await repository.getConfig('core.repositoryformatversion'), '0');

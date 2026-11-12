@@ -22,7 +22,7 @@ tests in this repository; it does not imply full Git compatibility.
       config during initialization.
 - [x] Add typed errors for invalid repositories, missing required objects,
       unsupported formats, malformed objects, and native Git process failures.
-- [ ] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and
+- [x] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and
       `GitTag` instances, with malformed-object validation and round-trip tests.
 - [ ] Test malformed/corrupt loose objects, missing IDs, binary data, empty
       objects, repeated writes, and concurrent writes.

@@ -5,6 +5,7 @@ import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_object_parser.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
@@ -52,6 +53,18 @@ class GitRepository {
 
   /// Reads an object by ID, or returns `null` if it is absent.
   Future<GitStoredObject?> readObject(GitObjectId id) => backend.readObject(id);
+
+  /// Reads and decodes an object, or returns `null` if it is absent.
+  Future<GitObject?> readTypedObject(GitObjectId id) async {
+    final stored = await readObject(id);
+    return stored == null ? null : GitObjectParser.parse(stored);
+  }
+
+  /// Reads and decodes an object, throwing when it is absent.
+  Future<GitObject> requireTypedObject(GitObjectId id) async {
+    final stored = await requireObject(id);
+    return GitObjectParser.parse(stored);
+  }
 
   /// Reads an object by ID, throwing when it is absent.
   Future<GitStoredObject> requireObject(GitObjectId id) async {
