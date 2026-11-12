@@ -1,0 +1,94 @@
+# dart_git implementation roadmap
+
+This checklist tracks the work toward a practical Git library with interchangeable
+native-Git and pure-Dart backends. “Complete” means implemented and covered by
+tests in this repository; it does not imply full Git compatibility.
+
+## Current foundation
+
+- [x] Serialize Git blob, tree, commit, and annotated-tag objects.
+- [x] Initialize and open SHA-1 repositories.
+- [x] Write and read loose objects through the pure-Dart backend.
+- [x] Write and read loose objects through the native `git` backend.
+- [x] Verify basic object interoperability between both backends.
+- [x] Document the current API and known limitations.
+
+## P0 — Make the repository core dependable
+
+- [x] Define and document supported repository layouts: `.git` directories,
+      `.git` files/linked worktrees, bare repository roots, and repository
+      discovery from nested paths.
+- [ ] Add repository configuration reading/writing and preserve existing config
+      during initialization.
+- [ ] Add a typed error model for invalid repositories, missing objects,
+      unsupported formats, and native Git process failures.
+- [ ] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and
+      `GitTag` instances, with malformed-object validation and round-trip tests.
+- [ ] Test malformed/corrupt loose objects, missing IDs, binary data, empty
+      objects, repeated writes, and concurrent writes.
+- [ ] Make native-backend tests portable when Git is not installed (explicitly
+      skip/report the native tests rather than silently returning).
+- [ ] Verify backend behavior against repositories created by common Git
+      versions and configurations.
+
+## P1 — Refs and commit workflow
+
+- [ ] Read, create, update, and delete loose refs safely.
+- [ ] Resolve symbolic refs and `HEAD`; support detached HEAD.
+- [ ] Add branch and tag listing/creation/deletion APIs.
+- [ ] Add reflog support or document that reflogs are not maintained by the
+      pure-Dart backend.
+- [ ] Create commits and update refs with compare-and-swap/lock-file semantics.
+- [ ] Add history traversal, parent lookup, and commit/tree/blob navigation.
+- [ ] Add tests for invalid ref names, concurrent ref updates, and commit graphs.
+
+## P1 — Index and working tree
+
+- [ ] Read and write the Git index format, including version and extension
+      handling.
+- [ ] Add staging/unstaging operations and file mode handling.
+- [ ] Compare the index, working tree, and HEAD to report status.
+- [ ] Add checkout/reset operations with safeguards against overwriting user
+      changes.
+- [ ] Handle symlinks, executable bits, ignored files, and path normalization.
+- [ ] Add tests for clean/modified/added/deleted/renamed files and platform
+      differences.
+
+## P2 — Diffs and higher-level operations
+
+- [ ] Produce tree/index/worktree diffs, including binary file detection.
+- [ ] Add patch generation and application.
+- [ ] Add merge-base and a documented first version of merge/conflict handling.
+- [ ] Add cherry-pick/revert operations if they fit the intended library scope.
+
+## P2 — Object database compatibility and performance
+
+- [ ] Read packfiles and their index files; support delta resolution.
+- [ ] Write packfiles and implement garbage collection/repacking, or explicitly
+      delegate these operations to native Git only.
+- [ ] Support alternate object databases and Git object directories.
+- [ ] Add large-object streaming APIs to avoid loading all content into memory.
+- [ ] Add SHA-256 repository support throughout IDs, object serialization,
+      native command handling, and repository format detection.
+- [ ] Benchmark object reads/writes and large repository traversal.
+
+## P2 — Remotes and transport
+
+- [ ] Add remote configuration and remote listing.
+- [ ] Implement fetch/push over a defined transport (or delegate to native Git).
+- [ ] Decide whether pure-Dart transport is in scope; document protocol and
+      authentication support before implementation.
+- [ ] Add tests using local bare repositories and, if applicable, controlled
+      network fixtures.
+
+## P3 — Public API, quality, and release
+
+- [ ] Decide which operations must have identical semantics across backends and
+      document any native-only capabilities.
+- [ ] Add API examples and integration tests for common flows: init, stage,
+      commit, branch, checkout, status, and history.
+- [ ] Add platform support documentation and test supported operating systems.
+- [ ] Review async I/O, cancellation, subprocess timeouts, and resource cleanup.
+- [ ] Add CI for formatting, analysis, tests, and native-backend tests.
+- [ ] Review package metadata, changelog, versioning, and pub.dev readiness.
+- [ ] Document security considerations for untrusted repositories and paths.

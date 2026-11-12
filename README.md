@@ -44,7 +44,18 @@ final repository = await GitRepository.init(
 );
 ```
 
-`GitRepository.open(directory, backend: ...)` opens an existing repository.
+`GitRepository.open(directory, backend: ...)` opens an existing repository and
+searches parent directories when called below the repository root.
+
+## Repository layouts
+
+Both backends can open standard worktrees with a `.git` directory or a `.git`
+file pointing to the Git directory, including linked worktrees that use a
+`commondir` file. Bare repositories can be opened when the supplied directory is
+the bare repository root. `GitRepository.init` currently creates a non-bare
+worktree repository. `GIT_DIR` environment overrides and alternate object
+stores are not handled by the pure-Dart backend.
+
 Both backends currently support SHA-1 repositories and loose object read/write;
 working-tree commands, refs/branches, packfiles, and SHA-256 repositories are
 not implemented yet.

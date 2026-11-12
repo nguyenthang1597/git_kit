@@ -24,20 +24,31 @@ class GitRepository {
     return GitRepository._(instance);
   }
 
-  /// Opens an existing repository at [directory].
+  /// Opens a repository at [directory] or searches its parent directories.
+  ///
+  /// Supports standard worktrees with a `.git` directory or `gitdir:` file,
+  /// and bare repositories when [directory] is the repository itself.
   static Future<GitRepository> open(
     Directory directory, {
     GitBackendType backend = GitBackendType.dart,
   }) async {
-    final instance = _createBackend(directory, backend);
-    if (!await instance.isRepository) {
-      throw ArgumentError.value(
-        directory.path,
-        'directory',
-        'Not a Git repository',
-      );
+    var candidate = directory.absolute;
+    while (true) {
+      if (await _hasRepositoryMarker(candidate)) {
+        final instance = _createBackend(candidate, backend);
+        if (await instance.isRepository) return GitRepository._(instance);
+      }
+
+      final parent = candidate.parent;
+      if (parent.path == candidate.path) break;
+      candidate = parent;
     }
-    return GitRepository._(instance);
+
+    throw ArgumentError.value(
+      directory.path,
+      'directory',
+      'Not inside a supported Git repository',
+    );
   }
 
   final GitBackend backend;
@@ -48,6 +59,17 @@ class GitRepository {
   /// Writes an object to the repository.
   Future<GitObjectId> writeObject(GitObject object) =>
       backend.writeObject(object);
+
+  static Future<bool> _hasRepositoryMarker(Directory directory) async {
+    final gitEntry = '${directory.path}${Platform.pathSeparator}.git';
+    if (await Directory(gitEntry).exists() || await File(gitEntry).exists()) {
+      return true;
+    }
+    return await File('${directory.path}${Platform.pathSeparator}HEAD')
+            .exists() &&
+        await Directory('${directory.path}${Platform.pathSeparator}objects')
+            .exists();
+  }
 
   static GitBackend _createBackend(Directory directory, GitBackendType type) {
     return switch (type) {

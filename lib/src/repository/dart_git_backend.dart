@@ -13,19 +13,69 @@ class DartGitBackend implements GitBackend {
 
   final Directory directory;
 
-  Directory get _gitDirectory => Directory('${directory.path}/.git');
-  Directory get _objectsDirectory => Directory('${_gitDirectory.path}/objects');
+  Directory get _worktreeGitDirectory => Directory('${directory.path}/.git');
+
+  Future<Directory?> _resolveGitDirectory() async {
+    if (await _worktreeGitDirectory.exists()) return _worktreeGitDirectory;
+
+    final gitFile = File(_worktreeGitDirectory.path);
+    if (await gitFile.exists()) {
+      final content = (await gitFile.readAsString()).trim();
+      final match = RegExp(r'^gitdir:\s*(.+)$').firstMatch(content);
+      if (match == null) return null;
+      final gitDirPath = match.group(1)!;
+      final resolvedPath = _isAbsolutePath(gitDirPath)
+          ? gitDirPath
+          : '${directory.path}${Platform.pathSeparator}$gitDirPath';
+      final gitDir = Directory(resolvedPath);
+      return await gitDir.exists() ? gitDir : null;
+    }
+
+    final headFile = File('${directory.path}/HEAD');
+    final objectsDirectory = Directory('${directory.path}/objects');
+    if (await headFile.exists() && await objectsDirectory.exists()) {
+      return directory;
+    }
+    return null;
+  }
+
+  Future<Directory> _objectsDirectory() async {
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) {
+      throw StateError('Not a Git repository: ${directory.path}');
+    }
+    return _objectStoreDirectory(gitDirectory);
+  }
+
+  Future<Directory> _objectStoreDirectory(Directory gitDirectory) async {
+    final commonDirectoryFile = File('${gitDirectory.path}/commondir');
+    if (!await commonDirectoryFile.exists()) {
+      return Directory('${gitDirectory.path}/objects');
+    }
+
+    final commonDirectoryPath = (await commonDirectoryFile.readAsString())
+        .trim();
+    final resolvedPath = _isAbsolutePath(commonDirectoryPath)
+        ? commonDirectoryPath
+        : '${gitDirectory.path}${Platform.pathSeparator}$commonDirectoryPath';
+    return Directory('$resolvedPath${Platform.pathSeparator}objects');
+  }
 
   @override
   Future<void> initialize() async {
-    await _objectsDirectory.create(recursive: true);
-    await Directory('${_gitDirectory.path}/refs/heads').create(recursive: true);
-    await Directory('${_gitDirectory.path}/refs/tags').create(recursive: true);
-    final headFile = File('${_gitDirectory.path}/HEAD');
+    if (await isRepository) return;
+    await _worktreeGitDirectory.create(recursive: true);
+    await Directory('${_worktreeGitDirectory.path}/objects')
+        .create(recursive: true);
+    await Directory('${_worktreeGitDirectory.path}/refs/heads')
+        .create(recursive: true);
+    await Directory('${_worktreeGitDirectory.path}/refs/tags')
+        .create(recursive: true);
+    final headFile = File('${_worktreeGitDirectory.path}/HEAD');
     if (!await headFile.exists()) {
       await headFile.writeAsString('ref: refs/heads/main\n', flush: true);
     }
-    final configFile = File('${_gitDirectory.path}/config');
+    final configFile = File('${_worktreeGitDirectory.path}/config');
     if (!await configFile.exists()) {
       await configFile.writeAsString(
         '[core]\n'
@@ -39,15 +89,20 @@ class DartGitBackend implements GitBackend {
   }
 
   @override
-  Future<bool> get isRepository async =>
-      await File('${_gitDirectory.path}/HEAD').exists() &&
-      await _objectsDirectory.exists();
+  Future<bool> get isRepository async {
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) return false;
+    final objectDirectory = await _objectStoreDirectory(gitDirectory);
+    return await File('${gitDirectory.path}/HEAD').exists() &&
+        await objectDirectory.exists();
+  }
 
   @override
   Future<GitStoredObject?> readObject(GitObjectId id) async {
     _requireSha1(id);
+    final objectsDirectory = await _objectsDirectory();
     final file = File(
-      '${_objectsDirectory.path}/${id.hex.substring(0, 2)}/'
+      '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
       '${id.hex.substring(2)}',
     );
     if (!await file.exists()) return null;
@@ -82,8 +137,9 @@ class DartGitBackend implements GitBackend {
   Future<GitObjectId> writeObject(GitObject object) async {
     final serialized = object.serialize();
     final id = GitObjectId.hash(serialized);
+    final objectsDirectory = await _objectsDirectory();
     final file = File(
-      '${_objectsDirectory.path}/${id.hex.substring(0, 2)}/'
+      '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
       '${id.hex.substring(2)}',
     );
     await file.parent.create(recursive: true);
@@ -104,6 +160,12 @@ class DartGitBackend implements GitBackend {
     }
     return id;
   }
+
+  static bool _isAbsolutePath(String path) =>
+      path.startsWith(Platform.pathSeparator) ||
+      (Platform.isWindows &&
+          (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
+              path.startsWith(r'\\\\')));
 
   static GitObjectType _parseType(String value) =>
       GitObjectType.values.firstWhere((type) => type.name == value);

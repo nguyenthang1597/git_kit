@@ -36,6 +36,51 @@ void main() {
     expect((await nativeRepository.readObject(id))?.content, blob.content);
   });
 
+  test('opens a repository when called from a nested directory', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final blob = GitBlob.text('nested lookup');
+    final id = await repository.writeObject(blob);
+    final nestedDirectory = Directory('${temporaryDirectory.path}/src/lib');
+    await nestedDirectory.create(recursive: true);
+
+    final opened = await GitRepository.open(nestedDirectory);
+    expect((await opened.readObject(id))?.content, blob.content);
+  });
+
+  test('opens a linked worktree gitdir file', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final blob = GitBlob.text('linked worktree');
+    final id = await repository.writeObject(blob);
+    final linkedWorktree = Directory('${temporaryDirectory.path}/linked');
+    await linkedWorktree.create();
+    final worktreeGitDirectory = Directory(
+      '${temporaryDirectory.path}/.git/worktrees/linked',
+    );
+    await worktreeGitDirectory.create(recursive: true);
+    await File('${worktreeGitDirectory.path}/HEAD')
+        .writeAsString('ref: refs/heads/main\\n');
+    await File('${worktreeGitDirectory.path}/commondir')
+        .writeAsString('../..\\n');
+    await File('${linkedWorktree.path}/.git')
+        .writeAsString('gitdir: ${worktreeGitDirectory.path}\\n');
+
+    final opened = await GitRepository.open(linkedWorktree);
+    expect((await opened.readObject(id))?.content, blob.content);
+  });
+
+  test('opens a bare repository', () async {
+    final bareDirectory = Directory('${temporaryDirectory.path}/bare');
+    await Directory('${bareDirectory.path}/objects').create(recursive: true);
+    await Directory('${bareDirectory.path}/refs/heads').create(recursive: true);
+    await File('${bareDirectory.path}/HEAD')
+        .writeAsString('ref: refs/heads/main\\n');
+
+    final repository = await GitRepository.open(bareDirectory);
+    final blob = GitBlob.text('bare repository');
+    final id = await repository.writeObject(blob);
+    expect((await repository.readObject(id))?.content, blob.content);
+  });
+
   test(
     'native backend interoperates with the pure-Dart object format',
     () async {
