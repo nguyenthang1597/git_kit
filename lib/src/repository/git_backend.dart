@@ -4,6 +4,7 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_named_ref.dart';
 
 /// Selects whether repository operations are performed by Git or Dart.
 enum GitBackendType { dart, native }
@@ -34,6 +35,9 @@ abstract interface class GitBackend {
 
   /// Sets [key] in the repository's local configuration.
   Future<void> setConfig(String key, String value);
+
+  /// Lists direct refs under [prefix], returning fully qualified ref names.
+  Future<List<GitNamedRef>> listRefs(String prefix);
 
   /// Reads a direct ref, or returns `null` when it does not exist.
   Future<GitObjectId?> readRef(String name);

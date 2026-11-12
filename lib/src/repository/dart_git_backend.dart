@@ -9,6 +9,7 @@ import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
@@ -133,6 +134,39 @@ class DartGitBackend implements GitBackend {
         : '';
     final updated = DartGitConfigDocument.setValue(original, parsedKey, value);
     await configFile.writeAsString(updated, flush: true);
+  }
+
+  @override
+  Future<List<GitNamedRef>> listRefs(String prefix) async {
+    if (!prefix.startsWith('refs/') || !prefix.endsWith('/')) {
+      throw ArgumentError.value(prefix, 'prefix');
+    }
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) {
+      throw GitRepositoryNotFoundException(directory.path);
+    }
+    final commonDirectory = await _commonGitDirectory(gitDirectory);
+    final refsDirectory = Directory(
+      '${commonDirectory.path}${Platform.pathSeparator}refs',
+    );
+    if (!refsDirectory.existsSync()) return [];
+
+    final refs = <GitNamedRef>[];
+    await for (final entity in refsDirectory.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File || entity.path.endsWith('.lock')) continue;
+      final relativePath = entity.path.substring(refsDirectory.path.length + 1);
+      final name =
+          'refs/${relativePath.split(Platform.pathSeparator).join('/')}';
+      if (!name.startsWith(prefix)) continue;
+      GitReferenceName.validate(name);
+      final id = await resolveRef(name);
+      if (id != null) refs.add(GitNamedRef(name: name, id: id));
+    }
+    refs.sort((left, right) => left.name.compareTo(right.name));
+    return refs;
   }
 
   @override

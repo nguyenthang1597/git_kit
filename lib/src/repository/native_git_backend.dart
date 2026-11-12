@@ -9,6 +9,7 @@ import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git object storage delegated to the installed `git` executable.
@@ -80,6 +81,40 @@ class NativeGitBackend implements GitBackend {
   }
 
   @override
+  Future<List<GitNamedRef>> listRefs(String prefix) async {
+    if (!prefix.startsWith('refs/') || !prefix.endsWith('/')) {
+      throw ArgumentError.value(prefix, 'prefix');
+    }
+    final result = await _runGit([
+      'for-each-ref',
+      '--format=%(refname)%00%(objectname)',
+      prefix,
+    ]);
+    final refs = <GitNamedRef>[];
+    for (final line in (result.stdout as String).split('\n')) {
+      if (line.isEmpty) continue;
+      final fields = line.split('\x00');
+      if (fields.length != 2 || !fields[0].startsWith(prefix)) {
+        throw GitReferenceFormatException(
+          prefix,
+          'Malformed ref listing returned by Git.',
+        );
+      }
+      try {
+        refs.add(
+          GitNamedRef(name: fields[0], id: GitObjectId.parse(fields[1])),
+        );
+      } on FormatException catch (error) {
+        throw GitReferenceFormatException(
+          fields[0],
+          'Malformed object ID returned by Git: ${error.message}',
+        );
+      }
+    }
+    return refs;
+  }
+
+  @override
   Future<GitObjectId?> readRef(String name) async {
     GitReferenceName.validate(name);
     final symbolic = await _runGit([
@@ -101,16 +136,23 @@ class NativeGitBackend implements GitBackend {
     }
 
     final result = await _runGit([
-      'show-ref',
+      'rev-parse',
       '--verify',
-      '--hash',
+      '--quiet',
+      '--end-of-options',
       name,
     ], checkExitCode: false);
     final output = (result.stdout as String).trim();
     if (result.exitCode == 1 && output.isEmpty) return null;
     if (result.exitCode != 0) {
       throw GitProcessException(
-        arguments: ['show-ref', '--verify', '--hash', name],
+        arguments: [
+          'rev-parse',
+          '--verify',
+          '--quiet',
+          '--end-of-options',
+          name,
+        ],
         stderr: result.stderr as String,
         exitCode: result.exitCode,
       );
@@ -260,7 +302,7 @@ class NativeGitBackend implements GitBackend {
   Future<void> setSymbolicRef(String name, String target) async {
     _validateRefOrHead(name);
     _validateRefOrHead(target);
-    await _runGit(['symbolic-ref', '--force', name, target]);
+    await _runGit(['symbolic-ref', name, target]);
   }
 
   @override

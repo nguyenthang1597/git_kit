@@ -246,6 +246,102 @@ void main() {
     );
   });
 
+  test('lists, creates, and deletes branches and tags', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final commitId = await _writeCommit(repository);
+    final blobId = await repository.writeObject(GitBlob.text('tag target'));
+    await repository.createRef('refs/heads/main', commitId);
+
+    expect(await repository.createBranch('topic/feature'), commitId);
+    expect(
+      await repository.listBranches(),
+      containsAll([
+        GitNamedRef(name: 'main', id: commitId),
+        GitNamedRef(name: 'topic/feature', id: commitId),
+      ]),
+    );
+    await expectLater(
+      repository.deleteBranch('main'),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+    expect(await repository.deleteBranch('topic/feature'), isTrue);
+    expect(await repository.deleteBranch('topic/feature'), isFalse);
+    await expectLater(
+      repository.createBranch('bad..name', target: commitId),
+      throwsA(isA<GitReferenceFormatException>()),
+    );
+    await expectLater(
+      repository.createBranch('not-a-commit', target: blobId),
+      throwsArgumentError,
+    );
+
+    expect(await repository.createTag('lightweight/v1', blobId), blobId);
+    final tagger = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final annotatedTagId = await repository.createTag(
+      'release/v1',
+      commitId,
+      tagger: tagger,
+      message: 'release one\n',
+    );
+    expect(annotatedTagId, isNot(commitId));
+    expect(await repository.requireTypedObject(annotatedTagId), isA<GitTag>());
+    expect(
+      await repository.listTags(),
+      containsAll([
+        GitNamedRef(name: 'lightweight/v1', id: blobId),
+        GitNamedRef(name: 'release/v1', id: annotatedTagId),
+      ]),
+    );
+    await expectLater(
+      repository.createTag('release/v1', commitId),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+    await expectLater(
+      repository.createTag('partial', commitId, tagger: tagger),
+      throwsArgumentError,
+    );
+    expect(await repository.deleteTag('release/v1'), isTrue);
+    expect(await repository.deleteTag('release/v1'), isFalse);
+  });
+
+  test('native branch and tag APIs see packed refs', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    final commitId = await _writeCommit(repository);
+    await repository.createRef('refs/heads/main', commitId);
+    await repository.setHeadSymbolic('refs/heads/main');
+    await repository.createBranch('topic/native');
+    await repository.createTag('native/v1', commitId);
+    final packResult = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'pack-refs',
+      '--all',
+    ]);
+    expect(packResult.exitCode, 0, reason: '${packResult.stderr}');
+
+    expect(
+      await repository.listBranches(),
+      containsAll([
+        GitNamedRef(name: 'main', id: commitId),
+        GitNamedRef(name: 'topic/native', id: commitId),
+      ]),
+    );
+    expect(
+      await repository.listTags(),
+      contains(GitNamedRef(name: 'native/v1', id: commitId)),
+    );
+    expect(await repository.deleteBranch('topic/native'), isTrue);
+    expect(await repository.deleteTag('native/v1'), isTrue);
+  }, skip: nativeGitSkip);
+
   test('concurrent ref creation permits only one writer', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final id = await repository.writeObject(GitBlob.text('target'));
@@ -511,6 +607,24 @@ void main() {
       expect((bareBlob as GitBlob).text, 'created in a bare repository');
     },
     skip: nativeGitSkip,
+  );
+}
+
+Future<GitObjectId> _writeCommit(GitRepository repository) async {
+  final treeId = await repository.writeObject(GitTree(entries: []));
+  final signature = GitSignature(
+    name: 'Dart Git',
+    email: 'dart@example.test',
+    timestamp: DateTime.utc(2024),
+    timezone: '+0000',
+  );
+  return await repository.writeObject(
+    GitCommit(
+      treeId: treeId,
+      author: signature,
+      committer: signature,
+      message: 'test commit\n',
+    ),
   );
 }
 

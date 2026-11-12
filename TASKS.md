@@ -37,7 +37,7 @@ tests in this repository; it does not imply full Git compatibility.
       expected-old checks.
 - [x] Resolve symbolic refs and `HEAD`; support unborn branches and detached
       HEAD.
-- [ ] Add branch and tag listing/creation/deletion APIs.
+- [x] Add branch and tag listing/creation/deletion APIs.
 - [ ] Add reflog support or document that reflogs are not maintained by the
       pure-Dart backend.
 - [ ] Create commits and update refs with compare-and-swap/lock-file semantics.

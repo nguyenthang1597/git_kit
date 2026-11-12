@@ -9,6 +9,7 @@ installed native `git` executable.
 - Serialize Git blobs, trees, commits, and annotated tags.
 - Initialize and open SHA-1 repositories.
 - Write and read loose Git objects using interchangeable backends.
+- List, create, and delete branches and lightweight or annotated tags.
 - Use native Git when available, or store objects using Dart filesystem and zlib
   APIs without a Git executable.
 
@@ -85,9 +86,14 @@ Dart and Git's `update-ref` compare-and-swap behavior in the native backend.
 `resolveRef(name)` follows symbolic refs. `readHead()` returns a `GitHead` that
 identifies an attached, unborn, or detached HEAD; use `setHeadSymbolic(target)`
 to attach HEAD or `setHeadDetached(id)` to detach it. `readRef` remains a
-low-level direct-ref read and does not follow symbolic refs. Pure Dart currently
-reads loose refs only; native Git also sees refs stored in pack files.
+low-level direct-ref read and does not follow symbolic refs. `listBranches()`
+and `listTags()` return `GitNamedRef` entries with short names. Branch creation
+requires a commit and defaults to the current HEAD; deleting the checked-out
+branch is rejected. Tags may be lightweight, or annotated when both a tagger
+and message are supplied. For annotated tags, the listed ID is the tag-object ID.
+Pure Dart currently reads and lists loose refs only; native Git also sees refs
+stored in pack files.
 
 Both backends currently support SHA-1 repositories and loose object read/write;
-working-tree commands, branch/tag listing, reflogs, packfile object reads, and
-SHA-256 repositories are not implemented yet.
+working-tree commands, reflog maintenance, packfile object reads, and SHA-256
+repositories are not implemented yet.

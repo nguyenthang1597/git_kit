@@ -1,12 +1,17 @@
 import 'dart:io';
 
 import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:dart_git/src/core/git_signature.dart';
 import 'package:dart_git/src/objects/git_object.dart';
+import 'package:dart_git/src/objects/git_object_type.dart';
+import 'package:dart_git/src/objects/tag.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
+import 'package:dart_git/src/repository/git_reference.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
@@ -85,6 +90,85 @@ class GitRepository {
   Future<void> setConfig(String key, String value) =>
       backend.setConfig(key, value);
 
+  /// Lists local branches using short names such as `main` or `topic/feature`.
+  Future<List<GitNamedRef>> listBranches() => _listNamedRefs('refs/heads/');
+
+  /// Lists tags using short names. Annotated tag IDs refer to tag objects.
+  Future<List<GitNamedRef>> listTags() => _listNamedRefs('refs/tags/');
+
+  /// Creates a branch at [target], or at the current HEAD when omitted.
+  ///
+  /// The target must be an existing commit. Returns the target commit ID.
+  Future<GitObjectId> createBranch(String name, {GitObjectId? target}) async {
+    final reference = _namedRef('refs/heads/', name);
+    final targetId = target ?? await resolveRef('HEAD');
+    if (targetId == null) throw const GitReferenceNotFoundException('HEAD');
+    final object = await requireTypedObject(targetId);
+    if (object.type != GitObjectType.commit) {
+      throw ArgumentError.value(
+        targetId,
+        'target',
+        'A branch must target a commit.',
+      );
+    }
+    await backend.createRef(reference, targetId);
+    return targetId;
+  }
+
+  /// Deletes a branch, returning `false` if it does not exist.
+  ///
+  /// The branch currently checked out by HEAD cannot be deleted.
+  Future<bool> deleteBranch(String name) async {
+    final reference = _namedRef('refs/heads/', name);
+    final head = await readHead();
+    if (head.target == reference && await backend.readRef(reference) != null) {
+      throw GitReferenceConflictException(
+        reference,
+        'Cannot delete the currently checked-out branch.',
+      );
+    }
+    return await backend.deleteRef(reference);
+  }
+
+  /// Creates a lightweight tag, or an annotated tag when [tagger] and
+  /// [message] are both supplied. Returns the ref's object ID.
+  Future<GitObjectId> createTag(
+    String name,
+    GitObjectId target, {
+    GitSignature? tagger,
+    String? message,
+  }) async {
+    final reference = _namedRef('refs/tags/', name);
+    if ((tagger == null) != (message == null)) {
+      throw ArgumentError('An annotated tag requires both tagger and message.');
+    }
+    final targetObject = await requireTypedObject(target);
+    if (await backend.readRef(reference) != null) {
+      throw GitReferenceConflictException(
+        reference,
+        'The reference already exists.',
+      );
+    }
+
+    final refId = tagger == null
+        ? target
+        : await writeObject(
+            GitTag(
+              objectId: target,
+              objectType: targetObject.type,
+              name: name,
+              tagger: tagger,
+              message: message!,
+            ),
+          );
+    await backend.createRef(reference, refId);
+    return refId;
+  }
+
+  /// Deletes a tag, returning `false` if it does not exist.
+  Future<bool> deleteTag(String name) =>
+      backend.deleteRef(_namedRef('refs/tags/', name));
+
   /// Reads a direct ref, or returns `null` when it does not exist.
   Future<GitObjectId?> readRef(String name) => backend.readRef(name);
 
@@ -122,6 +206,22 @@ class GitRepository {
 
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
+
+  Future<List<GitNamedRef>> _listNamedRefs(String prefix) async {
+    final refs = await backend.listRefs(prefix);
+    return refs
+        .map(
+          (ref) =>
+              GitNamedRef(name: ref.name.substring(prefix.length), id: ref.id),
+        )
+        .toList(growable: false);
+  }
+
+  static String _namedRef(String prefix, String name) {
+    final reference = '$prefix$name';
+    GitReferenceName.validate(reference);
+    return reference;
+  }
 
   static Future<bool> _hasRepositoryMarker(Directory directory) async {
     final gitEntry = '${directory.path}${Platform.pathSeparator}.git';
