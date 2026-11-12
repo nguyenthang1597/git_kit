@@ -69,6 +69,13 @@ and reject malformed or lossy representations. The typed commit/tag models do
 not yet preserve extension headers such as signatures, and tags without a tagger
 are not currently supported.
 
+Use `readCommit`/`requireCommit`, `readTree`/`requireTree`, and
+`readBlob`/`requireBlob` for typed object access. `readCommitTree` gets a
+commit's root tree, and `readCommitPath` resolves slash-separated paths within
+that snapshot. `walkHistory` starts at HEAD by default and traverses all parents
+in deterministic depth-first parent order; `firstParentOnly` limits traversal to
+the first parent, and `limit` caps the number of returned commits.
+
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
 `GitObjectFormatException`, `GitReferenceConflictException`,

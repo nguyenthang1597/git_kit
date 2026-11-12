@@ -334,6 +334,111 @@ void main() {
     );
   });
 
+  test('walks commit graphs and navigates trees and blobs', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    expect(await repository.walkHistory(), isEmpty);
+
+    final blob = GitBlob.text('nested content\n');
+    final blobId = await repository.writeObject(blob);
+    final nestedTree = GitTree(
+      entries: [
+        GitTreeEntry(
+          name: 'file.txt',
+          mode: GitFileMode.regularFile,
+          objectId: blobId,
+        ),
+      ],
+    );
+    final nestedTreeId = await repository.writeObject(nestedTree);
+    final rootTree = GitTree(
+      entries: [
+        GitTreeEntry(
+          name: 'README.md',
+          mode: GitFileMode.regularFile,
+          objectId: blobId,
+        ),
+        GitTreeEntry(
+          name: 'src',
+          mode: GitFileMode.directory,
+          objectId: nestedTreeId,
+        ),
+      ],
+    );
+    final rootTreeId = await repository.writeObject(rootTree);
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    Future<GitObjectId> create(
+      String message, {
+      List<GitObjectId> parents = const [],
+    }) => repository.createCommit(
+      GitCommit(
+        treeId: rootTreeId,
+        author: signature,
+        committer: signature,
+        message: message,
+        parentIds: parents,
+      ),
+    );
+
+    final rootId = await create('root\n');
+    final leftId = await create('left\n', parents: [rootId]);
+    final rightId = await create('right\n', parents: [rootId]);
+    final mergeId = await create('merge\n', parents: [leftId, rightId]);
+
+    expect(await repository.readCommit(mergeId), isA<GitCommit>());
+    expect((await repository.requireCommit(mergeId)).parentIds, [
+      leftId,
+      rightId,
+    ]);
+    expect((await repository.readTree(rootTreeId))?.entries, hasLength(2));
+    expect((await repository.requireBlob(blobId)).text, 'nested content\n');
+    expect((await repository.readCommitTree(mergeId)).id, rootTreeId);
+    final fileObject = await repository.readCommitPath(mergeId, 'src/file.txt');
+    expect(fileObject, isA<GitBlob>());
+    expect((fileObject as GitBlob?)?.text, 'nested content\n');
+    expect(await repository.readCommitPath(mergeId, 'src/missing'), isNull);
+    expect(await repository.readCommitPath(mergeId, ''), isA<GitTree>());
+    await expectLater(
+      repository.readCommitPath(mergeId, '../outside'),
+      throwsArgumentError,
+    );
+    await expectLater(
+      repository.readCommit(blobId),
+      throwsA(isA<GitObjectFormatException>()),
+    );
+    expect(
+      await repository.readCommitPath(mergeId, 'src/file.txt/child'),
+      isNull,
+    );
+
+    expect(
+      (await repository.walkHistory(start: mergeId)).map((commit) => commit.id),
+      [mergeId, leftId, rootId, rightId],
+    );
+    expect(
+      (await repository.walkHistory(
+        start: mergeId,
+        firstParentOnly: true,
+      )).map((commit) => commit.id),
+      [mergeId, leftId, rootId],
+    );
+    expect(
+      (await repository.walkHistory(
+        start: mergeId,
+        limit: 2,
+      )).map((commit) => commit.id),
+      [mergeId, leftId],
+    );
+    await expectLater(
+      repository.walkHistory(start: blobId),
+      throwsA(isA<GitObjectFormatException>()),
+    );
+  });
+
   test(
     'native commit creation interoperates and compare-and-swaps refs',
     () async {
@@ -378,6 +483,12 @@ void main() {
       ]);
       expect(result.exitCode, 0, reason: '${result.stderr}');
       expect(GitObjectId.parse((result.stdout as String).trim()), secondId);
+      expect(
+        (await repository.walkHistory(start: secondId))
+            .map((commit) => commit.id),
+        [secondId, firstId],
+      );
+      expect((await repository.readCommitTree(secondId)).id, treeId);
     },
     skip: nativeGitSkip,
   );

@@ -1,12 +1,15 @@
 import 'dart:io';
 
+import 'package:dart_git/src/core/git_file_mode.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/core/git_signature.dart';
+import 'package:dart_git/src/objects/blob.dart';
 import 'package:dart_git/src/objects/commit.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/objects/tag.dart';
 import 'package:dart_git/src/objects/tree.dart';
+import 'package:dart_git/src/objects/tree_entry.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
@@ -72,6 +75,119 @@ class GitRepository {
   Future<GitObject> requireTypedObject(GitObjectId id) async {
     final stored = await requireObject(id);
     return GitObjectParser.parse(stored);
+  }
+
+  /// Reads [id] as a commit, returning `null` when the object is absent.
+  /// Throws [GitObjectFormatException] if it exists but is not a commit.
+  Future<GitCommit?> readCommit(GitObjectId id) =>
+      _readObjectAs<GitCommit>(id, 'commit');
+
+  /// Reads [id] as a commit, throwing if it is absent or has another type.
+  Future<GitCommit> requireCommit(GitObjectId id) =>
+      _requireObjectAs<GitCommit>(id, 'commit');
+
+  /// Reads [id] as a tree, returning `null` when the object is absent.
+  Future<GitTree?> readTree(GitObjectId id) =>
+      _readObjectAs<GitTree>(id, 'tree');
+
+  /// Reads [id] as a tree, throwing if it is absent or has another type.
+  Future<GitTree> requireTree(GitObjectId id) =>
+      _requireObjectAs<GitTree>(id, 'tree');
+
+  /// Reads [id] as a blob, returning `null` when the object is absent.
+  Future<GitBlob?> readBlob(GitObjectId id) =>
+      _readObjectAs<GitBlob>(id, 'blob');
+
+  /// Reads [id] as a blob, throwing if it is absent or has another type.
+  Future<GitBlob> requireBlob(GitObjectId id) =>
+      _requireObjectAs<GitBlob>(id, 'blob');
+
+  /// Reads the root tree named by [commitId].
+  Future<GitTree> readCommitTree(GitObjectId commitId) async {
+    final commit = await requireCommit(commitId);
+    return await requireTree(commit.treeId);
+  }
+
+  /// Resolves [path] inside [commitId], returning `null` if it is not present.
+  ///
+  /// Paths use `/` separators. An empty path returns the root tree. Symlink
+  /// entries are returned as blobs; gitlinks are not recursively traversed.
+  Future<GitObject?> readCommitPath(GitObjectId commitId, String path) async {
+    if (path.startsWith('/') || path.contains('\x00')) {
+      throw ArgumentError.value(path, 'path', 'Invalid repository path.');
+    }
+    final segments = path.isEmpty ? <String>[] : path.split('/');
+    if (segments.any(
+      (segment) => segment.isEmpty || segment == '.' || segment == '..',
+    )) {
+      throw ArgumentError.value(path, 'path', 'Invalid repository path.');
+    }
+
+    var tree = await readCommitTree(commitId);
+    if (segments.isEmpty) return tree;
+    for (var index = 0; index < segments.length; index++) {
+      GitTreeEntry? found;
+      for (final entry in tree.entries) {
+        if (entry.name == segments[index]) {
+          found = entry;
+          break;
+        }
+      }
+      if (found == null) return null;
+
+      final isLast = index == segments.length - 1;
+      if (!isLast) {
+        if (!found.isDirectory) return null;
+        tree = await requireTree(found.objectId);
+        continue;
+      }
+
+      if (found.isDirectory) return await requireTree(found.objectId);
+      if (found.mode == GitFileMode.gitlink) {
+        final linkedCommit = await readTypedObject(found.objectId);
+        if (linkedCommit == null) return null;
+        if (linkedCommit is GitCommit) return linkedCommit;
+        throw GitObjectFormatException(
+          'Gitlink ${found.name} does not point to a commit.',
+          objectId: found.objectId,
+        );
+      }
+      return await requireBlob(found.objectId);
+    }
+    return null;
+  }
+
+  /// Walks commits from [start] (or HEAD) in depth-first parent order.
+  ///
+  /// Each commit is returned once. Set [firstParentOnly] to follow only the
+  /// first parent of each commit. An unborn HEAD returns an empty list; a
+  /// missing or non-commit start object throws. [limit] caps the result count.
+  Future<List<GitCommit>> walkHistory({
+    GitObjectId? start,
+    int? limit,
+    bool firstParentOnly = false,
+  }) async {
+    if (limit != null && limit < 0) {
+      throw ArgumentError.value(limit, 'limit', 'Must not be negative.');
+    }
+    if (limit == 0) return [];
+
+    final startId = start ?? await resolveRef('HEAD');
+    if (startId == null) return [];
+    final pending = <GitObjectId>[startId];
+    final visited = <GitObjectId>{};
+    final commits = <GitCommit>[];
+    while (pending.isNotEmpty && (limit == null || commits.length < limit)) {
+      final id = pending.removeLast();
+      if (!visited.add(id)) continue;
+      final commit = await requireCommit(id);
+      commits.add(commit);
+      final parents = firstParentOnly
+          ? commit.parentIds.take(1)
+          : commit.parentIds;
+      pending.addAll(parents.toList().reversed);
+    }
+    return commits;
   }
 
   /// Reads an object by ID, throwing when it is absent.
@@ -258,6 +374,28 @@ class GitRepository {
 
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
+
+  Future<T?> _readObjectAs<T extends GitObject>(
+    GitObjectId id,
+    String expectedType,
+  ) async {
+    final object = await readTypedObject(id);
+    if (object == null) return null;
+    if (object is T) return object;
+    throw GitObjectFormatException(
+      'Object $id is not a $expectedType.',
+      objectId: id,
+    );
+  }
+
+  Future<T> _requireObjectAs<T extends GitObject>(
+    GitObjectId id,
+    String expectedType,
+  ) async {
+    final object = await _readObjectAs<T>(id, expectedType);
+    if (object == null) throw GitObjectNotFoundException(id);
+    return object;
+  }
 
   Future<List<GitNamedRef>> _listNamedRefs(String prefix) async {
     final refs = await backend.listRefs(prefix);
