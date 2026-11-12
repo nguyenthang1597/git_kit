@@ -79,7 +79,8 @@ the first parent, and `limit` caps the number of returned commits.
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
 `GitObjectFormatException`, `GitIndexFormatException`,
-`GitIndexLockException`, `GitReferenceConflictException`,
+`GitIndexLockException`, `GitWorktreeConflictException`,
+`GitReferenceConflictException`,
 `GitReferenceFormatException`, `GitReferenceNotFoundException`,
 `UnsupportedGitFormatException`, and `GitProcessException` to handle common
 failures. `readObject` returns `null` for an absent object; `requireObject`
@@ -105,6 +106,14 @@ from the index if it was newly added. Regular files, executable bits (when
 traversal paths, symlinked parent directories, bare repositories, and submodule
 staging are rejected or unsupported. These methods update the index only; they
 do not create commits or modify working-tree files.
+
+`checkout(commitId)` checks out a commit with detached HEAD;
+`checkoutBranch(name)` attaches HEAD to a local branch. `reset(commitId)` moves
+the currently checked-out branch using an expected-old ref update. These
+operations refuse to proceed if status reports staged, unstaged, conflicted, or
+untracked paths. This conservative policy does not evaluate ignore rules.
+Checkout currently rejects submodules and file/directory path collisions, and
+it does not apply executable permission bits to newly written files.
 
 `status()` returns `GitStatus` entries with separate staged and unstaged
 `GitStatusChange` values for added, modified, deleted, renamed, type-changed,

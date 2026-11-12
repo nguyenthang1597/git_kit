@@ -510,6 +510,151 @@ void main() {
     },
   );
 
+  test(
+    'checkout and reset update snapshots but refuse to overwrite changes',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      final firstBlobId = await repository.writeObject(GitBlob.text('first\n'));
+      final firstTreeId = await repository.writeObject(
+        GitTree(
+          entries: [
+            GitTreeEntry(
+              name: 'file.txt',
+              mode: GitFileMode.regularFile,
+              objectId: firstBlobId,
+            ),
+          ],
+        ),
+      );
+      final signature = GitSignature(
+        name: 'Dart Git',
+        email: 'dart@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      final firstCommitId = await repository.createCommit(
+        GitCommit(
+          treeId: firstTreeId,
+          author: signature,
+          committer: signature,
+          message: 'first snapshot\n',
+        ),
+      );
+      final secondBlobId = await repository.writeObject(
+        GitBlob.text('second\n'),
+      );
+      final secondTreeId = await repository.writeObject(
+        GitTree(
+          entries: [
+            GitTreeEntry(
+              name: 'file.txt',
+              mode: GitFileMode.regularFile,
+              objectId: secondBlobId,
+            ),
+          ],
+        ),
+      );
+      final secondCommitId = await repository.createCommit(
+        GitCommit(
+          treeId: secondTreeId,
+          author: signature,
+          committer: signature,
+          message: 'second snapshot\n',
+          parentIds: [firstCommitId],
+        ),
+      );
+      await repository.createRef('refs/heads/feature', firstCommitId);
+      await repository.checkoutBranch('feature');
+
+      final file = File('${temporaryDirectory.path}/file.txt');
+      expect(await file.readAsString(), 'first\n');
+      expect(
+        (await repository.readIndex()).entries.single.objectId,
+        firstBlobId,
+      );
+      expect((await repository.readHead()).target, 'refs/heads/feature');
+      expect((await repository.status()).isClean, isTrue);
+
+      await file.writeAsString('local edit\n');
+      await File('${temporaryDirectory.path}/untracked.txt')
+          .writeAsString('keep');
+      await expectLater(
+        repository.checkout(secondCommitId),
+        throwsA(isA<GitWorktreeConflictException>()),
+      );
+      await expectLater(
+        repository.reset(secondCommitId),
+        throwsA(isA<GitWorktreeConflictException>()),
+      );
+      expect(await file.readAsString(), 'local edit\n');
+      expect(await repository.readRef('refs/heads/feature'), firstCommitId);
+
+      await file.writeAsString('first\n');
+      await File('${temporaryDirectory.path}/untracked.txt').delete();
+      await repository.reset(secondCommitId);
+      expect(await file.readAsString(), 'second\n');
+      expect(await repository.readRef('refs/heads/feature'), secondCommitId);
+      expect((await repository.readHead()).target, 'refs/heads/feature');
+      expect((await repository.status()).isClean, isTrue);
+
+      await repository.checkout(firstCommitId);
+      expect(await file.readAsString(), 'first\n');
+      expect((await repository.readHead()).isDetached, isTrue);
+      await expectLater(
+        repository.reset(secondCommitId),
+        throwsA(isA<UnsupportedGitFormatException>()),
+      );
+    },
+  );
+
+  test('native checkout creates a Git-readable worktree and index', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    final blobId = await repository.writeObject(
+      GitBlob.text('native checkout\n'),
+    );
+    final treeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'native.txt',
+            mode: GitFileMode.regularFile,
+            objectId: blobId,
+          ),
+        ],
+      ),
+    );
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final commitId = await repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'native checkout\n',
+      ),
+    );
+    await repository.createRef('refs/heads/native-branch', commitId);
+    await repository.checkoutBranch('native-branch');
+
+    final file = File('${temporaryDirectory.path}/native.txt');
+    expect(await file.readAsString(), 'native checkout\n');
+    final gitStatus = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'status',
+      '--porcelain',
+    ]);
+    expect(gitStatus.exitCode, 0, reason: '${gitStatus.stderr}');
+    expect(gitStatus.stdout, isEmpty);
+  }, skip: nativeGitSkip);
+
   test('reports unmerged index entries as conflicts', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final firstId = await repository.writeObject(GitBlob.text('ours'));

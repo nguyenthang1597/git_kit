@@ -42,6 +42,15 @@ final class GitIndexFormatException extends GitException {
   const new(super.message);
 }
 
+/// Raised when checkout or reset would overwrite local worktree changes.
+final class GitWorktreeConflictException extends GitException {
+  new(List<String> paths)
+    : paths = List.unmodifiable(paths),
+      super('Refusing to overwrite local changes: ${paths.join(', ')}');
+
+  final List<String> paths;
+}
+
 /// Raised when another writer holds the repository index lock.
 final class GitIndexLockException extends GitException {
   const new(this.path, super.message);

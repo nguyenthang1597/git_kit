@@ -50,7 +50,7 @@ tests in this repository; it does not imply full Git compatibility.
       handling.
 - [x] Add staging/unstaging operations and file mode handling.
 - [x] Compare the index, working tree, and HEAD to report status.
-- [ ] Add checkout/reset operations with safeguards against overwriting user
+- [x] Add checkout/reset operations with safeguards against overwriting user
       changes.
 - [ ] Handle symlinks, executable bits, ignored files, and path normalization.
 - [ ] Add tests for clean/modified/added/deleted/renamed files and platform

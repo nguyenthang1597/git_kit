@@ -200,6 +200,69 @@ class GitRepository {
     return GitStatus(entries: statusEntries);
   }
 
+  /// Checks out [commitId], detaching HEAD.
+  ///
+  /// Checkout is refused if the index or worktree has any changes or
+  /// untracked files. Gitlinks are not supported.
+  Future<void> checkout(GitObjectId commitId) async {
+    await _requireWorktree();
+    await _requireCleanWorktree();
+    await _materializeCommit(commitId);
+    await backend.setHeadDetached(commitId);
+  }
+
+  /// Checks out a local branch and attaches HEAD to it.
+  Future<void> checkoutBranch(String name) async {
+    await _requireWorktree();
+    await _requireCleanWorktree();
+    final reference = _namedRef('refs/heads/', name);
+    final commitId = await resolveRef(reference);
+    if (commitId == null) throw GitReferenceNotFoundException(reference);
+    await requireCommit(commitId);
+    await _materializeCommit(
+      commitId,
+      beforeInstall: () async {
+        if (await resolveRef(reference) != commitId) {
+          throw GitReferenceConflictException(
+            reference,
+            'The branch changed while checkout was being prepared.',
+          );
+        }
+      },
+    );
+    await backend.setSymbolicRef('HEAD', reference);
+  }
+
+  /// Resets the current attached branch and worktree to [commitId].
+  ///
+  /// Reset is refused when the index or worktree has changes or untracked
+  /// files. Detached HEAD is not supported by this operation.
+  Future<void> reset(GitObjectId commitId) async {
+    await _requireWorktree();
+    await _requireCleanWorktree();
+    final head = await readHead();
+    final reference = head.target;
+    if (reference == null) {
+      throw const UnsupportedGitFormatException(
+        'Reset requires HEAD to be attached to a branch.',
+      );
+    }
+    await _materializeCommit(
+      commitId,
+      beforeInstall: () async {
+        if (head.objectId == null) {
+          await backend.createRef(reference, commitId);
+        } else {
+          await backend.updateRef(
+            reference,
+            commitId,
+            expectedOld: head.objectId,
+          );
+        }
+      },
+    );
+  }
+
   /// Removes staged changes for [path], restoring its HEAD version when
   /// present.
   Future<void> unstage(String path) async {
@@ -526,6 +589,122 @@ class GitRepository {
 
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
+
+  Future<void> _requireCleanWorktree() async {
+    final currentStatus = await status();
+    if (!currentStatus.isClean) {
+      throw GitWorktreeConflictException(
+        currentStatus.entries.map((entry) => entry.path).toList(),
+      );
+    }
+  }
+
+  Future<void> _materializeCommit(
+    GitObjectId commitId, {
+    Future<void> Function()? beforeInstall,
+  }) async {
+    final commit = await requireCommit(commitId);
+    final entries = await _flattenTree(commit.treeId, '');
+    final checkoutFiles = <String, _CheckoutFile>{};
+    for (final entry in entries) {
+      _normalizeWorktreePath(entry.path);
+      if (entry.mode == GitFileMode.gitlink) {
+        throw UnsupportedGitFormatException(
+          'Checking out submodules is not supported: ${entry.path}',
+        );
+      }
+      final blob = await requireBlob(entry.objectId);
+      final linkTarget = entry.mode == GitFileMode.symbolicLink
+          ? _decodeSymlinkTarget(entry.path, blob)
+          : null;
+      checkoutFiles[entry.path] = _CheckoutFile(
+        entry: entry,
+        blob: blob,
+        linkTarget: linkTarget,
+      );
+    }
+
+    final index = await readIndex();
+    _preflightCheckout(checkoutFiles);
+    await beforeInstall?.call();
+    for (final current in index.entries.where((entry) => entry.stage == 0)) {
+      if (checkoutFiles.containsKey(current.path)) continue;
+      final path = _absoluteWorktreePath(current.path);
+      final type = FileSystemEntity.typeSync(path, followLinks: false);
+      if (type == FileSystemEntityType.file) {
+        await File(path).delete();
+      } else if (type == FileSystemEntityType.link) {
+        await Link(path).delete();
+      } else if (type != FileSystemEntityType.notFound) {
+        throw GitWorktreeConflictException([current.path]);
+      }
+    }
+
+    for (final file in checkoutFiles.values) {
+      final path = _absoluteWorktreePath(file.entry.path);
+      await File(path).parent.create(recursive: true);
+      final existingType = FileSystemEntity.typeSync(path, followLinks: false);
+      if (existingType == FileSystemEntityType.file) {
+        await File(path).delete();
+      } else if (existingType == FileSystemEntityType.link) {
+        await Link(path).delete();
+      }
+      if (file.linkTarget != null) {
+        await Link(path).create(file.linkTarget!);
+      } else {
+        await File(path).writeAsBytes(file.blob.content, flush: true);
+      }
+    }
+    await writeIndex(
+      GitIndex(
+        version: index.version,
+        entries: checkoutFiles.values.map((file) => file.entry).toList(),
+      ),
+    );
+  }
+
+  void _preflightCheckout(Map<String, _CheckoutFile> checkoutFiles) {
+    for (final path in checkoutFiles.keys) {
+      final components = path.split('/');
+      var parent = '';
+      for (final component in components.take(components.length - 1)) {
+        parent = parent.isEmpty ? component : '$parent/$component';
+        final parentType = FileSystemEntity.typeSync(
+          _absoluteWorktreePath(parent),
+          followLinks: false,
+        );
+        if (parentType != FileSystemEntityType.notFound &&
+            parentType != FileSystemEntityType.directory) {
+          throw GitWorktreeConflictException([path]);
+        }
+      }
+      final pathType = FileSystemEntity.typeSync(
+        _absoluteWorktreePath(path),
+        followLinks: false,
+      );
+      if (pathType == FileSystemEntityType.directory ||
+          (pathType != FileSystemEntityType.notFound &&
+              pathType != FileSystemEntityType.file &&
+              pathType != FileSystemEntityType.link)) {
+        throw GitWorktreeConflictException([path]);
+      }
+    }
+  }
+
+  static String _decodeSymlinkTarget(String path, GitBlob blob) {
+    try {
+      final target = blob.text;
+      if (target.contains('\x00')) {
+        throw const FormatException('Symlink target contains NUL.');
+      }
+      return target;
+    } on FormatException catch (error) {
+      throw GitObjectFormatException(
+        'Symlink target for "$path" is invalid: ${error.message}',
+        objectId: blob.id,
+      );
+    }
+  }
 
   Future<List<GitIndexEntry>> _allHeadIndexEntries() async {
     final head = await readHead();
@@ -970,4 +1149,12 @@ class _WorkingTreeEntry {
 
   final GitFileMode mode;
   final GitObjectId objectId;
+}
+
+class _CheckoutFile {
+  const new({required this.entry, required this.blob, this.linkTarget});
+
+  final GitBlob blob;
+  final GitIndexEntry entry;
+  final String? linkTarget;
 }
