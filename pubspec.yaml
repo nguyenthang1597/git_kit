@@ -1,0 +1,16 @@
+name: dart_git
+description: "A new Flutter package project."
+version: 0.0.1
+homepage:
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  crypto: ^3.0.6
+  meta: ^1.19.0
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^5.0.0
+  very_good_analysis: ^11.0.0
