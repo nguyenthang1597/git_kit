@@ -92,8 +92,10 @@ requires a commit and defaults to the current HEAD; deleting the checked-out
 branch is rejected. Tags may be lightweight, or annotated when both a tagger
 and message are supplied. For annotated tags, the listed ID is the tag-object ID.
 Pure Dart currently reads and lists loose refs only; native Git also sees refs
-stored in pack files.
+stored in pack files. The pure-Dart backend does not maintain reflogs. The native
+backend delegates ref changes to Git, so reflog behavior follows the repository's
+Git configuration.
 
 Both backends currently support SHA-1 repositories and loose object read/write;
-working-tree commands, reflog maintenance, packfile object reads, and SHA-256
-repositories are not implemented yet.
+working-tree commands, packfile object reads, and SHA-256 repositories are not
+implemented yet.
