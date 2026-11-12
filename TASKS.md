@@ -33,7 +33,8 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P1 — Refs and commit workflow
 
-- [ ] Read, create, update, and delete loose refs safely.
+- [x] Read, create, update, and delete loose refs safely using lock files and
+      expected-old checks.
 - [ ] Resolve symbolic refs and `HEAD`; support detached HEAD.
 - [ ] Add branch and tag listing/creation/deletion APIs.
 - [ ] Add reflog support or document that reflogs are not maintained by the

@@ -70,10 +70,21 @@ are not currently supported.
 
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
-`GitObjectFormatException`, `UnsupportedGitFormatException`, and
-`GitProcessException` to handle common failures. `readObject` returns `null` for
-an absent object; `requireObject` throws `GitObjectNotFoundException` instead.
+`GitObjectFormatException`, `GitReferenceConflictException`,
+`GitReferenceFormatException`, `GitReferenceNotFoundException`,
+`UnsupportedGitFormatException`, and `GitProcessException` to handle common
+failures. `readObject` returns `null` for an absent object; `requireObject`
+throws `GitObjectNotFoundException` instead.
+
+## Direct refs
+
+`readRef`, `createRef`, `updateRef`, and `deleteRef` operate on fully qualified
+names such as `refs/heads/topic`. Ref creation/update uses lock files in pure
+Dart and Git's `update-ref` compare-and-swap behavior in the native backend.
+`updateRef`/`deleteRef` accept an `expectedOld` ID to reject stale updates.
+Symbolic refs and `HEAD` are not supported by this API yet. Pure Dart currently
+reads loose refs only; native Git also sees refs stored in pack files.
 
 Both backends currently support SHA-1 repositories and loose object read/write;
-working-tree commands, refs/branches, packfiles, and SHA-256 repositories are
-not implemented yet.
+working-tree commands, symbolic refs/`HEAD`, branch listing, packfile object
+reads, and SHA-256 repositories are not implemented yet.

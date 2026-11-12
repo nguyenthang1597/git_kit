@@ -8,6 +8,7 @@ import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
 class DartGitBackend implements GitBackend {
@@ -131,6 +132,130 @@ class DartGitBackend implements GitBackend {
         : '';
     final updated = DartGitConfigDocument.setValue(original, parsedKey, value);
     await configFile.writeAsString(updated, flush: true);
+  }
+
+  @override
+  Future<GitObjectId?> readRef(String name) async {
+    final referenceFile = await _referenceFile(name);
+    if (!referenceFile.existsSync()) return null;
+    return _parseLooseRef(name, await referenceFile.readAsString());
+  }
+
+  @override
+  Future<void> createRef(String name, GitObjectId id) async {
+    GitReferenceName.validate(name);
+    requireSha1RefId(id);
+    final referenceFile = await _referenceFile(name);
+    await referenceFile.parent.create(recursive: true);
+
+    await withLooseReferenceLock<void>(
+      name: name,
+      referenceFile: referenceFile,
+      action: (lockFile) async {
+        if (referenceFile.existsSync()) {
+          throw GitReferenceConflictException(
+            name,
+            'The reference already exists.',
+          );
+        }
+        await lockFile.writeAsString('${id.hex}\n', flush: true);
+        await lockFile.rename(referenceFile.path);
+      },
+    );
+  }
+
+  @override
+  Future<void> updateRef(
+    String name,
+    GitObjectId id, {
+    GitObjectId? expectedOld,
+  }) async {
+    GitReferenceName.validate(name);
+    requireSha1RefId(id);
+    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final referenceFile = await _referenceFile(name);
+    await referenceFile.parent.create(recursive: true);
+
+    await withLooseReferenceLock<void>(
+      name: name,
+      referenceFile: referenceFile,
+      action: (lockFile) async {
+        if (!referenceFile.existsSync()) {
+          throw GitReferenceNotFoundException(name);
+        }
+        final current = _parseLooseRef(
+          name,
+          await referenceFile.readAsString(),
+        );
+        if (expectedOld != null && current != expectedOld) {
+          throw GitReferenceConflictException(
+            name,
+            'The reference does not match the expected old object ID.',
+          );
+        }
+        await lockFile.writeAsString('${id.hex}\n', flush: true);
+        await lockFile.rename(referenceFile.path);
+      },
+    );
+  }
+
+  @override
+  Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) async {
+    GitReferenceName.validate(name);
+    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final referenceFile = await _referenceFile(name);
+    await referenceFile.parent.create(recursive: true);
+
+    return await withLooseReferenceLock<bool>(
+      name: name,
+      referenceFile: referenceFile,
+      action: (lockFile) async {
+        if (!referenceFile.existsSync()) return false;
+        final current = _parseLooseRef(
+          name,
+          await referenceFile.readAsString(),
+        );
+        if (expectedOld != null && current != expectedOld) {
+          throw GitReferenceConflictException(
+            name,
+            'The reference does not match the expected old object ID.',
+          );
+        }
+        await referenceFile.delete();
+        return true;
+      },
+    );
+  }
+
+  Future<File> _referenceFile(String name) async {
+    GitReferenceName.validate(name);
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) {
+      throw GitRepositoryNotFoundException(directory.path);
+    }
+    final commonDirectory = await _commonGitDirectory(gitDirectory);
+    final relativePath = name.split('/').join(Platform.pathSeparator);
+    return File(
+      '${commonDirectory.path}${Platform.pathSeparator}$relativePath',
+    );
+  }
+
+  static GitObjectId _parseLooseRef(String name, String content) {
+    if (content.startsWith('ref:')) {
+      throw UnsupportedGitFormatException(
+        'Symbolic reference "$name" is not supported by this operation yet.',
+      );
+    }
+    if (RegExp(r'^[0-9a-f]{64}\n?$').hasMatch(content)) {
+      throw const UnsupportedGitFormatException(
+        'Only SHA-1 references are currently supported.',
+      );
+    }
+    final match = RegExp(r'^([0-9a-f]{40})\n?$').firstMatch(content);
+    if (match == null) {
+      throw GitReferenceFormatException(name, 'Malformed loose reference.');
+    }
+    return GitObjectId.parse(match.group(1)!);
   }
 
   @override

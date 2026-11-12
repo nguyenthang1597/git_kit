@@ -34,6 +34,22 @@ abstract interface class GitBackend {
   /// Sets [key] in the repository's local configuration.
   Future<void> setConfig(String key, String value);
 
+  /// Reads a direct ref, or returns `null` when it does not exist.
+  Future<GitObjectId?> readRef(String name);
+
+  /// Creates a ref only when it does not already exist.
+  Future<void> createRef(String name, GitObjectId id);
+
+  /// Updates an existing ref, optionally checking its current value.
+  Future<void> updateRef(
+    String name,
+    GitObjectId id, {
+    GitObjectId? expectedOld,
+  });
+
+  /// Deletes an existing ref; returns `false` when it is absent.
+  Future<bool> deleteRef(String name, {GitObjectId? expectedOld});
+
   /// Writes [object] and returns its object ID.
   Future<GitObjectId> writeObject(GitObject object);
 }

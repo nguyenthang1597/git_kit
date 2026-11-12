@@ -37,6 +37,29 @@ final class GitObjectFormatException extends GitException {
   final GitObjectId? objectId;
 }
 
+/// Raised when a reference name is invalid or its loose data is malformed.
+final class GitReferenceFormatException extends GitException {
+  const new(this.reference, super.message);
+
+  final String reference;
+}
+
+/// Raised when a reference operation cannot proceed because of its current
+/// state.
+final class GitReferenceConflictException extends GitException {
+  const new(this.reference, super.message);
+
+  final String reference;
+}
+
+/// Raised when an operation requires a reference that does not exist.
+final class GitReferenceNotFoundException extends GitException {
+  const new(this.reference)
+    : super('Git reference "$reference" was not found.');
+
+  final String reference;
+}
+
 /// Raised when invoking the native `git` executable fails.
 final class GitProcessException extends GitException {
   new({

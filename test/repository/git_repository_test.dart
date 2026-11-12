@@ -186,7 +186,73 @@ void main() {
 
     await repository.setConfig('user.name', 'Updated "by Dart"');
     expect(await runGit(['config', '--get', 'user.name']), 'Updated "by Dart"');
+
+    const branch = 'refs/heads/reference-api-test';
+    await repository.createRef(branch, commitId);
+    expect(await repository.readRef(branch), commitId);
+    await repository.updateRef(branch, treeId, expectedOld: commitId);
+    expect(GitObjectId.parse(await runGit(['rev-parse', branch])), treeId);
+    expect(await repository.deleteRef(branch, expectedOld: treeId), isTrue);
+    expect(await repository.readRef(branch), isNull);
   }, skip: nativeGitSkip);
+
+  test('reads, creates, updates, and deletes loose refs safely', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final firstId = await repository.writeObject(GitBlob.text('first'));
+    final secondId = await repository.writeObject(GitBlob.text('second'));
+    const reference = 'refs/heads/topic';
+
+    expect(await repository.readRef(reference), isNull);
+    await repository.createRef(reference, firstId);
+    expect(await repository.readRef(reference), firstId);
+    await expectLater(
+      repository.createRef(reference, secondId),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+    await expectLater(
+      repository.updateRef(reference, secondId, expectedOld: secondId),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+
+    await repository.updateRef(reference, secondId, expectedOld: firstId);
+    expect(await repository.readRef(reference), secondId);
+    await expectLater(
+      repository.deleteRef(reference, expectedOld: firstId),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+    expect(
+      await repository.deleteRef(reference, expectedOld: secondId),
+      isTrue,
+    );
+    expect(await repository.readRef(reference), isNull);
+    expect(await repository.deleteRef(reference), isFalse);
+    await expectLater(
+      repository.updateRef(reference, firstId),
+      throwsA(isA<GitReferenceNotFoundException>()),
+    );
+    await expectLater(
+      repository.readRef('refs/heads/../outside'),
+      throwsA(isA<GitReferenceFormatException>()),
+    );
+  });
+
+  test('concurrent ref creation permits only one writer', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final id = await repository.writeObject(GitBlob.text('target'));
+
+    Future<bool> tryCreate() async {
+      try {
+        await repository.createRef('refs/heads/race', id);
+        return true;
+      } on GitReferenceConflictException {
+        return false;
+      }
+    }
+
+    final results = await Future.wait([tryCreate(), tryCreate()]);
+    expect(results.where((created) => created), hasLength(1));
+    expect(await repository.readRef('refs/heads/race'), id);
+  });
 
   test('throws typed errors for repository and object failures', () async {
     await expectLater(

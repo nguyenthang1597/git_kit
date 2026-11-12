@@ -8,6 +8,7 @@ import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
@@ -75,6 +76,112 @@ class NativeGitBackend implements GitBackend {
       parsedKey.canonicalName,
       value,
     ]);
+  }
+
+  @override
+  Future<GitObjectId?> readRef(String name) async {
+    GitReferenceName.validate(name);
+    final symbolic = await _runGit([
+      'symbolic-ref',
+      '--quiet',
+      name,
+    ], checkExitCode: false);
+    if (symbolic.exitCode == 0) {
+      throw UnsupportedGitFormatException(
+        'Symbolic reference "$name" is not supported by this operation yet.',
+      );
+    }
+    if (symbolic.exitCode != 1) {
+      throw GitProcessException(
+        arguments: ['symbolic-ref', '--quiet', name],
+        stderr: symbolic.stderr as String,
+        exitCode: symbolic.exitCode,
+      );
+    }
+
+    final result = await _runGit([
+      'show-ref',
+      '--verify',
+      '--hash',
+      name,
+    ], checkExitCode: false);
+    final output = (result.stdout as String).trim();
+    if (result.exitCode == 1 && output.isEmpty) return null;
+    if (result.exitCode != 0) {
+      throw GitProcessException(
+        arguments: ['show-ref', '--verify', '--hash', name],
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
+      );
+    }
+    try {
+      return GitObjectId.parse(output);
+    } on FormatException catch (error) {
+      throw GitReferenceFormatException(
+        name,
+        'Malformed reference returned by Git: ${error.message}',
+      );
+    }
+  }
+
+  @override
+  Future<void> createRef(String name, GitObjectId id) async {
+    GitReferenceName.validate(name);
+    requireSha1RefId(id);
+    final zeroId = List<String>.filled(40, '0').join();
+    await _runGit(['update-ref', '--no-deref', name, id.hex, zeroId]);
+  }
+
+  @override
+  Future<void> updateRef(
+    String name,
+    GitObjectId id, {
+    GitObjectId? expectedOld,
+  }) async {
+    GitReferenceName.validate(name);
+    requireSha1RefId(id);
+    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final current = await readRef(name);
+    if (current == null) throw GitReferenceNotFoundException(name);
+    if (expectedOld != null && current != expectedOld) {
+      throw GitReferenceConflictException(
+        name,
+        'The reference does not match the expected old object ID.',
+      );
+    }
+    try {
+      await _runGit(['update-ref', '--no-deref', name, id.hex, current.hex]);
+    } on GitProcessException catch (error) {
+      if (error.stderr.contains('is at') ||
+          error.stderr.contains('cannot lock ref')) {
+        throw GitReferenceConflictException(name, error.message);
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) async {
+    GitReferenceName.validate(name);
+    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final current = await readRef(name);
+    if (current == null) return false;
+    if (expectedOld != null && current != expectedOld) {
+      throw GitReferenceConflictException(
+        name,
+        'The reference does not match the expected old object ID.',
+      );
+    }
+    try {
+      await _runGit(['update-ref', '--no-deref', '-d', name, current.hex]);
+    } on GitProcessException catch (error) {
+      if (error.stderr.contains('is at') ||
+          error.stderr.contains('cannot lock ref')) {
+        throw GitReferenceConflictException(name, error.message);
+      }
+      rethrow;
+    }
+    return true;
   }
 
   @override

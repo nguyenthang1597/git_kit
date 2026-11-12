@@ -84,6 +84,24 @@ class GitRepository {
   Future<void> setConfig(String key, String value) =>
       backend.setConfig(key, value);
 
+  /// Reads a direct ref, or returns `null` when it does not exist.
+  Future<GitObjectId?> readRef(String name) => backend.readRef(name);
+
+  /// Creates a direct ref only when it does not already exist.
+  Future<void> createRef(String name, GitObjectId id) =>
+      backend.createRef(name, id);
+
+  /// Updates a direct ref, optionally checking its expected old value.
+  Future<void> updateRef(
+    String name,
+    GitObjectId id, {
+    GitObjectId? expectedOld,
+  }) => backend.updateRef(name, id, expectedOld: expectedOld);
+
+  /// Deletes a direct ref and returns `false` if it is absent.
+  Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) =>
+      backend.deleteRef(name, expectedOld: expectedOld);
+
   static Future<bool> _hasRepositoryMarker(Directory directory) async {
     final gitEntry = '${directory.path}${Platform.pathSeparator}.git';
     if (Directory(gitEntry).existsSync() || File(gitEntry).existsSync()) {
