@@ -58,7 +58,7 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P2 — Diffs and higher-level operations
 
-- [ ] Produce tree/index/worktree diffs, including binary file detection.
+- [x] Produce tree/index/worktree diffs, including binary file detection.
 - [ ] Add patch generation and application.
 - [ ] Add merge-base and a documented first version of merge/conflict handling.
 - [ ] Add cherry-pick/revert operations if they fit the intended library scope.

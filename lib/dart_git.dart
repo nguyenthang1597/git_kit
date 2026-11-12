@@ -17,6 +17,7 @@ export 'src/objects/tree_entry.dart';
 // Repository backends
 export 'src/repository/dart_git_backend.dart';
 export 'src/repository/git_backend.dart';
+export 'src/repository/git_diff.dart';
 export 'src/repository/git_exception.dart';
 export 'src/repository/git_head.dart';
 export 'src/repository/git_named_ref.dart';

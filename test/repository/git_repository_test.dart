@@ -697,6 +697,150 @@ void main() {
     },
   );
 
+  test('diffs trees, index, and worktree with binary detection', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final oldTextId = await repository.writeObject(GitBlob.text('before\n'));
+    final oldBinaryId = await repository.writeObject(GitBlob([0, 1, 2]));
+    final deletedId = await repository.writeObject(GitBlob.text('delete\n'));
+    final oldTreeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'binary.bin',
+            mode: GitFileMode.regularFile,
+            objectId: oldBinaryId,
+          ),
+          GitTreeEntry(
+            name: 'deleted.txt',
+            mode: GitFileMode.regularFile,
+            objectId: deletedId,
+          ),
+          GitTreeEntry(
+            name: 'text.txt',
+            mode: GitFileMode.regularFile,
+            objectId: oldTextId,
+          ),
+        ],
+      ),
+    );
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final oldCommitId = await repository.createCommit(
+      GitCommit(
+        treeId: oldTreeId,
+        author: signature,
+        committer: signature,
+        message: 'before diff\n',
+      ),
+      updateRef: 'refs/heads/main',
+    );
+
+    final newTextId = await repository.writeObject(GitBlob.text('after\n'));
+    final newBinaryId = await repository.writeObject(GitBlob([0, 9, 8]));
+    final addedId = await repository.writeObject(GitBlob.text('added\n'));
+    final newTreeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'added.txt',
+            mode: GitFileMode.regularFile,
+            objectId: addedId,
+          ),
+          GitTreeEntry(
+            name: 'binary.bin',
+            mode: GitFileMode.regularFile,
+            objectId: newBinaryId,
+          ),
+          GitTreeEntry(
+            name: 'text.txt',
+            mode: GitFileMode.regularFile,
+            objectId: newTextId,
+          ),
+        ],
+      ),
+    );
+    final newCommitId = await repository.createCommit(
+      GitCommit(
+        treeId: newTreeId,
+        author: signature,
+        committer: signature,
+        message: 'after diff\n',
+        parentIds: [oldCommitId],
+      ),
+    );
+
+    final treeDiff = await repository.diffTrees(oldTreeId, newTreeId);
+    final commitDiff = await repository.diffCommits(oldCommitId, newCommitId);
+    expect(treeDiff.entries.map((entry) => entry.path), [
+      'added.txt',
+      'binary.bin',
+      'deleted.txt',
+      'text.txt',
+    ]);
+    expect(commitDiff.entries.map((entry) => entry.path), [
+      'added.txt',
+      'binary.bin',
+      'deleted.txt',
+      'text.txt',
+    ]);
+    expect(treeDiff.entries[0].change, GitDiffChange.added);
+    expect(treeDiff.entries[1].isBinary, isTrue);
+    expect(treeDiff.entries[2].change, GitDiffChange.deleted);
+    expect(treeDiff.entries[3].change, GitDiffChange.modified);
+    expect(treeDiff.entries[3].isBinary, isFalse);
+
+    await repository.writeIndex(
+      GitIndex(
+        entries: [
+          GitIndexEntry(
+            path: 'added.txt',
+            mode: GitFileMode.regularFile,
+            objectId: addedId,
+          ),
+          GitIndexEntry(
+            path: 'binary.bin',
+            mode: GitFileMode.regularFile,
+            objectId: newBinaryId,
+          ),
+          GitIndexEntry(
+            path: 'text.txt',
+            mode: GitFileMode.regularFile,
+            objectId: newTextId,
+          ),
+        ],
+      ),
+    );
+    final indexDiff = await repository.diffIndex();
+    expect(indexDiff.entries.map((entry) => entry.path), [
+      'added.txt',
+      'binary.bin',
+      'deleted.txt',
+      'text.txt',
+    ]);
+    expect(indexDiff.entries[1].isBinary, isTrue);
+
+    await File('${temporaryDirectory.path}/added.txt').writeAsString('added\n');
+    await File('${temporaryDirectory.path}/binary.bin').writeAsBytes([0, 9, 8]);
+    await File('${temporaryDirectory.path}/text.txt').writeAsString('after\n');
+    expect((await repository.diffWorktree()).isEmpty, isTrue);
+    await File('${temporaryDirectory.path}/text.txt')
+        .writeAsString('worktree edit\n');
+    await File('${temporaryDirectory.path}/untracked.txt')
+        .writeAsString('untracked\n');
+    final worktreeDiff = await repository.diffWorktree();
+    expect(worktreeDiff.entries.map((entry) => entry.path), ['text.txt']);
+    final withUntracked = await repository.diffWorktree(includeUntracked: true);
+    expect(withUntracked.entries.map((entry) => entry.path), [
+      'text.txt',
+      'untracked.txt',
+    ]);
+    expect(withUntracked.entries.last.change, GitDiffChange.added);
+  });
+
   test(
     'checkout and reset update snapshots but refuse to overwrite changes',
     () async {
@@ -868,6 +1012,10 @@ void main() {
     final status = await repository.status();
     expect(status.entries.single.path, 'conflict.txt');
     expect(status.entries.single.staged, GitStatusChange.conflicted);
+    await expectLater(
+      repository.diffIndex(),
+      throwsA(isA<UnsupportedGitFormatException>()),
+    );
   });
 
   test('native status reports index and worktree changes', () async {

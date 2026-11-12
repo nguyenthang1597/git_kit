@@ -133,6 +133,18 @@ untracked, or conflicted paths. Staged rename detection matches identical object
 IDs and modes. Ignore rules are applied, but filesystem metadata shortcuts are
 not, so status reads and hashes working-tree file contents.
 
+## Diffs
+
+`diffTrees(oldTreeId, newTreeId)` and `diffCommits(oldCommitId, newCommitId)`
+compare snapshots. `diffIndex()` compares the index to HEAD (or an explicit
+`baseCommitId`), and `diffWorktree()` compares the index to the working tree.
+The latter excludes untracked files by default; pass `includeUntracked: true` to
+include non-ignored untracked paths. Index diffs reject unresolved conflicts.
+
+A `GitDiff` contains sorted `GitDiffEntry` records with path, change kind, object
+IDs, and file modes. `isBinary` uses a NUL-byte heuristic. These are file-level
+diffs only: text hunks and patch generation/application are not implemented.
+
 ## Direct refs
 
 `readRef`, `createRef`, `updateRef`, and `deleteRef` operate on fully qualified

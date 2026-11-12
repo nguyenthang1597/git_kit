@@ -15,6 +15,7 @@ import 'package:dart_git/src/objects/tree.dart';
 import 'package:dart_git/src/objects/tree_entry.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
+import 'package:dart_git/src/repository/git_diff.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
@@ -215,6 +216,88 @@ class GitRepository {
     }
     statusEntries.sort((left, right) => left.path.compareTo(right.path));
     return GitStatus(entries: statusEntries);
+  }
+
+  /// Diffs the trees of two commits by their file modes and blob IDs.
+  ///
+  /// Binary detection uses the Git-compatible NUL-byte heuristic. This is a
+  /// file-level diff; it does not generate text hunks or patch output.
+  Future<GitDiff> diffCommits(
+    GitObjectId oldCommitId,
+    GitObjectId newCommitId,
+  ) async {
+    final oldCommit = await requireCommit(oldCommitId);
+    final newCommit = await requireCommit(newCommitId);
+    return await diffTrees(oldCommit.treeId, newCommit.treeId);
+  }
+
+  /// Diffs two tree objects by their file modes and blob IDs.
+  Future<GitDiff> diffTrees(
+    GitObjectId oldTreeId,
+    GitObjectId newTreeId,
+  ) async {
+    final oldTree = await requireTree(oldTreeId);
+    final newTree = await requireTree(newTreeId);
+    final oldEntries = await _flattenTree(oldTree.id, '');
+    final newEntries = await _flattenTree(newTree.id, '');
+    return await _diffEntryMaps(_entryMap(oldEntries), _entryMap(newEntries));
+  }
+
+  /// Diffs the index against [baseCommitId], or against HEAD by default.
+  ///
+  /// An unborn HEAD is treated as an empty tree. Indexes with unresolved
+  /// conflicts cannot be represented as a single snapshot and are rejected.
+  Future<GitDiff> diffIndex({GitObjectId? baseCommitId}) async {
+    final index = await readIndex();
+    _requireResolvedIndex(index);
+    final baseId = baseCommitId ?? (await readHead()).objectId;
+    final baseEntries = baseId == null
+        ? <String, GitIndexEntry>{}
+        : _entryMap(
+            await _flattenTree((await requireCommit(baseId)).treeId, ''),
+          );
+    final indexEntries = _entryMap(index.entries);
+    return await _diffEntryMaps(baseEntries, indexEntries);
+  }
+
+  /// Diffs the index against the working tree.
+  ///
+  /// Untracked files are excluded unless [includeUntracked] is true. Ignored
+  /// untracked files remain excluded. Binary detection uses a NUL-byte check.
+  Future<GitDiff> diffWorktree({bool includeUntracked = false}) async {
+    await _requireWorktree();
+    final index = await readIndex();
+    _requireResolvedIndex(index);
+    final indexEntries = _entryMap(index.entries);
+    final headEntries = _entryMap(await _allHeadIndexEntries());
+    final trackedPaths = <String>{...headEntries.keys, ...indexEntries.keys};
+    final worktreeEntries = <String, _WorkingTreeEntry>{};
+    await _collectWorktreeEntries(
+      directory.path,
+      '',
+      indexEntries,
+      worktreeEntries,
+      await _fileModeEnabled(),
+      await _loadIgnoreRules(),
+      trackedPaths,
+    );
+    final comparedEntries = <String, GitIndexEntry>{
+      for (final entry in worktreeEntries.entries)
+        if (includeUntracked || trackedPaths.contains(entry.key))
+          entry.key: GitIndexEntry(
+            path: entry.key,
+            mode: entry.value.mode,
+            objectId: entry.value.objectId,
+          ),
+    };
+    return await _diffEntryMaps(
+      indexEntries,
+      comparedEntries,
+      newBinaryByPath: {
+        for (final entry in worktreeEntries.entries)
+          entry.key: entry.value.isBinary,
+      },
+    );
   }
 
   /// Checks out [commitId], detaching HEAD.
@@ -784,6 +867,7 @@ class GitRepository {
               existing: indexedEntries[path],
               fileModeEnabled: fileModeEnabled,
             ),
+            isBinary: _containsNul(content),
           );
         }
       } else if (type != FileSystemEntityType.notFound) {
@@ -866,6 +950,76 @@ class GitRepository {
       (left == GitFileMode.symbolicLink) !=
           (right == GitFileMode.symbolicLink) ||
       (left == GitFileMode.gitlink) != (right == GitFileMode.gitlink);
+
+  static Map<String, GitIndexEntry> _entryMap(
+    Iterable<GitIndexEntry> entries,
+  ) => {
+    for (final entry in entries)
+      if (entry.stage == 0) entry.path: entry,
+  };
+
+  static void _requireResolvedIndex(GitIndex index) {
+    if (index.entries.any((entry) => entry.stage != 0)) {
+      throw const UnsupportedGitFormatException(
+        'Diffing an index with unresolved conflicts is not supported.',
+      );
+    }
+  }
+
+  Future<GitDiff> _diffEntryMaps(
+    Map<String, GitIndexEntry> oldEntries,
+    Map<String, GitIndexEntry> newEntries, {
+    Map<String, bool> newBinaryByPath = const {},
+  }) async {
+    final paths = <String>{...oldEntries.keys, ...newEntries.keys}.toList()
+      ..sort();
+    final differences = <GitDiffEntry>[];
+    for (final path in paths) {
+      final oldEntry = oldEntries[path];
+      final newEntry = newEntries[path];
+      if (oldEntry != null &&
+          newEntry != null &&
+          oldEntry.objectId == newEntry.objectId &&
+          oldEntry.mode == newEntry.mode) {
+        continue;
+      }
+
+      final change = oldEntry == null
+          ? GitDiffChange.added
+          : newEntry == null
+          ? GitDiffChange.deleted
+          : _isDifferentEntryType(oldEntry.mode, newEntry.mode)
+          ? GitDiffChange.typeChanged
+          : GitDiffChange.modified;
+      var isBinary = false;
+      if (oldEntry != null && oldEntry.mode != GitFileMode.gitlink) {
+        isBinary = _containsNul((await requireBlob(oldEntry.objectId)).content);
+      }
+      if (newEntry != null) {
+        isBinary =
+            isBinary ||
+            (newBinaryByPath[path] ??
+                (newEntry.mode != GitFileMode.gitlink &&
+                    _containsNul(
+                      (await requireBlob(newEntry.objectId)).content,
+                    )));
+      }
+      differences.add(
+        GitDiffEntry(
+          path: path,
+          change: change,
+          isBinary: isBinary,
+          oldObjectId: oldEntry?.objectId,
+          newObjectId: newEntry?.objectId,
+          oldMode: oldEntry?.mode,
+          newMode: newEntry?.mode,
+        ),
+      );
+    }
+    return GitDiff(entries: differences);
+  }
+
+  static bool _containsNul(List<int> content) => content.contains(0);
 
   static Map<String, String> _detectStagedRenames(
     Map<String, GitStatusChange> changes,
@@ -1308,8 +1462,13 @@ class GitRepository {
 }
 
 class _WorkingTreeEntry {
-  const new({required this.objectId, required this.mode});
+  const new({
+    required this.objectId,
+    required this.mode,
+    required this.isBinary,
+  });
 
+  final bool isBinary;
   final GitFileMode mode;
   final GitObjectId objectId;
 }
