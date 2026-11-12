@@ -4,6 +4,7 @@ import 'package:dart_git/dart_git.dart';
 import 'package:test/test.dart';
 
 void main() {
+  final nativeGitSkip = _nativeGitSkipReason();
   late Directory temporaryDirectory;
 
   setUp(() async {
@@ -29,11 +30,6 @@ void main() {
     expect(stored?.type, GitObjectType.blob);
     expect(stored?.content, blob.content);
     expect(await GitRepository.open(temporaryDirectory), isNotNull);
-    final nativeRepository = await GitRepository.open(
-      temporaryDirectory,
-      backend: GitBackendType.native,
-    );
-    expect((await nativeRepository.readObject(id))?.content, blob.content);
   });
 
   test(
@@ -121,7 +117,7 @@ void main() {
 
     expect(await repository.getConfig('user.name'), 'Native User');
     expect(await repository.getConfig('missing.key'), isNull);
-  });
+  }, skip: nativeGitSkip);
 
   test('throws typed errors for repository and object failures', () async {
     await expectLater(
@@ -287,13 +283,6 @@ void main() {
   test(
     'native backend interoperates with the pure-Dart object format',
     () async {
-      try {
-        final git = await Process.run('git', ['--version']);
-        if (git.exitCode != 0) return;
-      } on ProcessException {
-        return;
-      }
-
       final repository = await GitRepository.init(
         temporaryDirectory,
         backend: GitBackendType.native,
@@ -304,8 +293,29 @@ void main() {
 
       expect(id, blob.id);
       expect(stored?.content, blob.content);
+
+      final dartRepository = await GitRepository.open(temporaryDirectory);
+      expect((await dartRepository.readObject(id))?.content, blob.content);
+      final dartBlob = GitBlob.text('written by Dart');
+      await dartRepository.writeObject(dartBlob);
+      expect(
+        (await repository.readObject(dartBlob.id))?.content,
+        dartBlob.content,
+      );
     },
+    skip: nativeGitSkip,
   );
+}
+
+String? _nativeGitSkipReason() {
+  try {
+    final result = Process.runSync('git', ['--version']);
+    if (result.exitCode == 0) return null;
+    return 'Native Git tests skipped: `git --version` exited '
+        '${result.exitCode}.';
+  } on ProcessException catch (error) {
+    return 'Native Git tests skipped: ${error.message}';
+  }
 }
 
 Future<void> _writeLooseObjectFile(

@@ -26,8 +26,8 @@ tests in this repository; it does not imply full Git compatibility.
       `GitTag` instances, with malformed-object validation and round-trip tests.
 - [x] Test malformed/corrupt loose objects, missing IDs, binary data, empty
       objects, repeated writes, and concurrent writes.
-- [ ] Make native-backend tests portable when Git is not installed (explicitly
-      skip/report the native tests rather than silently returning).
+- [x] Make native-backend tests portable when Git is not installed by explicitly
+      skipping Git-dependent coverage with a reported reason.
 - [ ] Verify backend behavior against repositories created by common Git
       versions and configurations.
 
