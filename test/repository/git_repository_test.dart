@@ -207,6 +207,171 @@ void main() {
     expect(rewrittenListing.exitCode, 0, reason: '${rewrittenListing.stderr}');
   }, skip: nativeGitSkip);
 
+  test('stages, unstages, and restores paths from HEAD', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final headBlobId = await repository.writeObject(
+      GitBlob.text('from HEAD\n'),
+    );
+    final headTreeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'file.txt',
+            mode: GitFileMode.regularFile,
+            objectId: headBlobId,
+          ),
+        ],
+      ),
+    );
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    await repository.createCommit(
+      GitCommit(
+        treeId: headTreeId,
+        author: signature,
+        committer: signature,
+        message: 'initial commit\n',
+      ),
+      updateRef: 'refs/heads/main',
+    );
+    final workingFile = File('${temporaryDirectory.path}/file.txt');
+    await workingFile.writeAsString('modified in worktree\n');
+
+    await repository.stage('file.txt');
+    final stagedEntry = (await repository.readIndex()).entries.single;
+    expect(stagedEntry.path, 'file.txt');
+    expect(stagedEntry.objectId, isNot(headBlobId));
+    expect(
+      (await repository.requireBlob(stagedEntry.objectId)).text,
+      'modified in worktree\n',
+    );
+
+    await repository.unstage('file.txt');
+    expect((await repository.readIndex()).entries.single.objectId, headBlobId);
+
+    final addedFile = File('${temporaryDirectory.path}/new.txt');
+    await addedFile.writeAsString('new file');
+    await repository.stage('new.txt');
+    expect((await repository.readIndex()).entries.map((entry) => entry.path), [
+      'file.txt',
+      'new.txt',
+    ]);
+    await repository.unstage('new.txt');
+    expect((await repository.readIndex()).entries.map((entry) => entry.path), [
+      'file.txt',
+    ]);
+
+    await workingFile.delete();
+    await repository.stage('file.txt');
+    expect((await repository.readIndex()).entries, isEmpty);
+    await repository.unstage('file.txt');
+    expect((await repository.readIndex()).entries.single.objectId, headBlobId);
+
+    final nestedFile = File(
+      '${temporaryDirectory.path}/folder/nested/data.txt',
+    );
+    await nestedFile.parent.create(recursive: true);
+    await nestedFile.writeAsString('nested');
+    await repository.stage('folder');
+    expect((await repository.readIndex()).entries.map((entry) => entry.path), [
+      'file.txt',
+      'folder/nested/data.txt',
+    ]);
+  });
+
+  test('native staging writes an index readable by Git', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    final file = File('${temporaryDirectory.path}/native.txt');
+    await file.writeAsString('staged with the native backend\n');
+
+    await repository.stage('native.txt');
+    final index = await repository.readIndex();
+    expect(index.entries.single.path, 'native.txt');
+    final listing = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'ls-files',
+      '--stage',
+    ]);
+    expect(listing.exitCode, 0, reason: '${listing.stderr}');
+    expect(listing.stdout, contains(index.entries.single.objectId.hex));
+
+    await repository.unstage('native.txt');
+    expect((await repository.readIndex()).entries, isEmpty);
+  }, skip: nativeGitSkip);
+
+  test('stages executable files and symlinks with Git modes', () async {
+    if (Platform.isWindows) return;
+    final repository = await GitRepository.init(temporaryDirectory);
+    final executable = File('${temporaryDirectory.path}/run.sh');
+    await executable.writeAsString('#!/bin/sh\n');
+    final canChmod = await _tryChmod(['+x', executable.path]);
+
+    await repository.stage('run.sh');
+    final executableEntry = (await repository.readIndex()).entries.single;
+    expect(
+      executableEntry.mode,
+      canChmod ? GitFileMode.executableFile : GitFileMode.regularFile,
+    );
+
+    if (canChmod) {
+      await repository.setConfig('core.filemode', 'false');
+      expect(await _tryChmod(['-x', executable.path]), isTrue);
+      await repository.stage('run.sh');
+      expect(
+        (await repository.readIndex()).entries.single.mode,
+        GitFileMode.executableFile,
+      );
+    }
+
+    final link = Link('${temporaryDirectory.path}/link');
+    await link.create('run.sh');
+    await repository.stage('link');
+    final linkEntry = (await repository.readIndex()).entries.singleWhere(
+      (entry) => entry.path == 'link',
+    );
+    expect(linkEntry.mode, GitFileMode.symbolicLink);
+    expect((await repository.requireBlob(linkEntry.objectId)).text, 'run.sh');
+  });
+
+  test(
+    'rejects unsafe paths, symlink parents, and bare repositories',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      await expectLater(repository.stage('../outside'), throwsArgumentError);
+
+      final outside = Directory('${temporaryDirectory.path}_outside');
+      await outside.create();
+      addTearDown(() async {
+        if (outside.existsSync()) await outside.delete(recursive: true);
+      });
+      final outsideFile = File('${outside.path}/file.txt');
+      await outsideFile.writeAsString('outside');
+      await Link('${temporaryDirectory.path}/escape').create(outside.path);
+      await expectLater(
+        repository.stage('escape/file.txt'),
+        throwsArgumentError,
+      );
+
+      final bareDirectory = Directory('${temporaryDirectory.path}/bare');
+      await Directory('${bareDirectory.path}/objects').create(recursive: true);
+      await File('${bareDirectory.path}/HEAD')
+          .writeAsString('ref: refs/heads/main\n');
+      final bareRepository = await GitRepository.open(bareDirectory);
+      await expectLater(
+        bareRepository.stage('file.txt'),
+        throwsA(isA<UnsupportedGitFormatException>()),
+      );
+    },
+  );
+
   test('reads and updates local config in the pure-Dart backend', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     expect(await repository.getConfig('core.repositoryformatversion'), '0');
@@ -992,6 +1157,14 @@ Future<GitObjectId> _writeCommit(GitRepository repository) async {
       message: 'test commit\n',
     ),
   );
+}
+
+Future<bool> _tryChmod(List<String> arguments) async {
+  try {
+    return (await Process.run('chmod', arguments)).exitCode == 0;
+  } on ProcessException {
+    return false;
+  }
 }
 
 String? _nativeGitSkipReason() {

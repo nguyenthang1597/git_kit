@@ -48,7 +48,7 @@ tests in this repository; it does not imply full Git compatibility.
 
 - [x] Read and write the Git index format, including version and extension
       handling.
-- [ ] Add staging/unstaging operations and file mode handling.
+- [x] Add staging/unstaging operations and file mode handling.
 - [ ] Compare the index, working tree, and HEAD to report status.
 - [ ] Add checkout/reset operations with safeguards against overwriting user
       changes.

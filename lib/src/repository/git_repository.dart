@@ -1,9 +1,11 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dart_git/src/core/git_file_mode.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/core/git_signature.dart';
 import 'package:dart_git/src/index/git_index.dart';
+import 'package:dart_git/src/index/git_index_entry.dart';
 import 'package:dart_git/src/objects/blob.dart';
 import 'package:dart_git/src/objects/commit.dart';
 import 'package:dart_git/src/objects/git_object.dart';
@@ -22,7 +24,7 @@ import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
 class GitRepository {
-  new _(this.backend);
+  new _(this.backend, this.directory);
 
   /// Initializes a repository at [directory].
   ///
@@ -35,7 +37,7 @@ class GitRepository {
   }) async {
     final instance = _createBackend(directory, backend);
     await instance.initialize();
-    return GitRepository._(instance);
+    return GitRepository._(instance, directory.absolute);
   }
 
   /// Opens a repository at [directory] or searches its parent directories.
@@ -50,7 +52,9 @@ class GitRepository {
     while (true) {
       if (await _hasRepositoryMarker(candidate)) {
         final instance = _createBackend(candidate, backend);
-        if (await instance.isRepository) return GitRepository._(instance);
+        if (await instance.isRepository) {
+          return GitRepository._(instance, candidate);
+        }
       }
 
       final parent = candidate.parent;
@@ -62,12 +66,74 @@ class GitRepository {
   }
 
   final GitBackend backend;
+  final Directory directory;
 
   /// Reads the repository's index, returning an empty index if it is absent.
   Future<GitIndex> readIndex() => backend.readIndex();
 
   /// Atomically writes [index] to the repository's index file.
   Future<void> writeIndex(GitIndex index) => backend.writeIndex(index);
+
+  /// Stages a working-tree file or directory into the index.
+  ///
+  /// A missing path stages its deletion. Directory staging recurses without
+  /// following symbolic links. Paths are relative to the worktree root.
+  Future<void> stage(String path) async {
+    await _requireWorktree();
+    final relativePath = _normalizeWorktreePath(path);
+    _checkNoSymlinkParents(relativePath);
+    final index = await readIndex();
+    final existingEntries = {
+      for (final entry in index.entries)
+        if (entry.stage == 0) entry.path: entry,
+    };
+    final stagedEntries = <String, GitIndexEntry>{};
+    final fileModeEnabled = await _fileModeEnabled();
+    final absolutePath = _absoluteWorktreePath(relativePath);
+    final type = FileSystemEntity.typeSync(absolutePath, followLinks: false);
+    if (type == FileSystemEntityType.directory) {
+      await _collectStagedFiles(
+        absolutePath,
+        relativePath,
+        existingEntries,
+        stagedEntries,
+        fileModeEnabled,
+      );
+    } else if (type == FileSystemEntityType.file ||
+        type == FileSystemEntityType.link) {
+      stagedEntries[relativePath] = await _stageFile(
+        absolutePath,
+        relativePath,
+        type,
+        existingEntries[relativePath],
+        fileModeEnabled,
+      );
+    } else if (type != FileSystemEntityType.notFound) {
+      throw UnsupportedGitFormatException(
+        'Cannot stage $path: unsupported filesystem entry type.',
+      );
+    }
+
+    final updatedEntries = index.entries.where((entry) {
+      return entry.path != relativePath &&
+          !entry.path.startsWith('$relativePath/');
+    }).toList()..addAll(stagedEntries.values);
+    await writeIndex(GitIndex(version: index.version, entries: updatedEntries));
+  }
+
+  /// Removes staged changes for [path], restoring its HEAD version when
+  /// present.
+  Future<void> unstage(String path) async {
+    await _requireWorktree();
+    final relativePath = _normalizeWorktreePath(path);
+    final index = await readIndex();
+    final restored = await _headIndexEntries(relativePath);
+    final updatedEntries = index.entries.where((entry) {
+      return entry.path != relativePath &&
+          !entry.path.startsWith('$relativePath/');
+    }).toList()..addAll(restored);
+    await writeIndex(GitIndex(version: index.version, entries: updatedEntries));
+  }
 
   /// Reads an object by ID, or returns `null` if it is absent.
   Future<GitStoredObject?> readObject(GitObjectId id) => backend.readObject(id);
@@ -381,6 +447,223 @@ class GitRepository {
 
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
+
+  Future<void> _requireWorktree() async {
+    final bare = (await getConfig('core.bare'))?.toLowerCase();
+    final gitMarker = File('${directory.path}${Platform.pathSeparator}.git');
+    final hasWorktreeMarker =
+        Directory(gitMarker.path).existsSync() || gitMarker.existsSync();
+    final isBareLayout =
+        File('${directory.path}${Platform.pathSeparator}HEAD').existsSync() &&
+        Directory('${directory.path}${Platform.pathSeparator}objects')
+            .existsSync();
+    if (const {'true', 'yes', 'on', '1'}.contains(bare) ||
+        (!hasWorktreeMarker && isBareLayout)) {
+      throw const UnsupportedGitFormatException(
+        'Staging requires a non-bare worktree repository.',
+      );
+    }
+  }
+
+  String _normalizeWorktreePath(String path) {
+    final normalized = Platform.isWindows ? path.replaceAll(r'\', '/') : path;
+    final components = normalized.split('/');
+    if (normalized.isEmpty ||
+        normalized.startsWith('/') ||
+        normalized.contains('\x00') ||
+        (Platform.isWindows && RegExp('^[A-Za-z]:').hasMatch(normalized)) ||
+        components.any(
+          (component) =>
+              component.isEmpty ||
+              component == '.' ||
+              component == '..' ||
+              (Platform.isWindows
+                  ? component.toLowerCase() == '.git'
+                  : component == '.git'),
+        )) {
+      throw ArgumentError.value(path, 'path', 'Invalid worktree path.');
+    }
+    return components.join('/');
+  }
+
+  String _absoluteWorktreePath(String relativePath) =>
+      '${directory.path}${Platform.pathSeparator}'
+      '${relativePath.split('/').join(Platform.pathSeparator)}';
+
+  void _checkNoSymlinkParents(String relativePath) {
+    final components = relativePath.split('/');
+    var parent = '';
+    for (final component in components.take(components.length - 1)) {
+      parent = parent.isEmpty ? component : '$parent/$component';
+      final type = FileSystemEntity.typeSync(
+        _absoluteWorktreePath(parent),
+        followLinks: false,
+      );
+      if (type == FileSystemEntityType.link ||
+          (type != FileSystemEntityType.notFound &&
+              type != FileSystemEntityType.directory)) {
+        throw ArgumentError.value(
+          relativePath,
+          'path',
+          'A path parent is not a real directory.',
+        );
+      }
+      if (type == FileSystemEntityType.notFound) break;
+    }
+  }
+
+  Future<void> _collectStagedFiles(
+    String absoluteDirectory,
+    String relativeDirectory,
+    Map<String, GitIndexEntry> existingEntries,
+    Map<String, GitIndexEntry> stagedEntries,
+    bool fileModeEnabled,
+  ) async {
+    if (existingEntries[relativeDirectory]?.mode == GitFileMode.gitlink) {
+      throw UnsupportedGitFormatException(
+        'Staging submodules is not supported: $relativeDirectory',
+      );
+    }
+    await for (final entity in Directory(
+      absoluteDirectory,
+    ).list(followLinks: false)) {
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (name == '.git') continue;
+      final relativePath = '$relativeDirectory/$name';
+      final type = FileSystemEntity.typeSync(entity.path, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        await _collectStagedFiles(
+          entity.path,
+          relativePath,
+          existingEntries,
+          stagedEntries,
+          fileModeEnabled,
+        );
+      } else if (type == FileSystemEntityType.file ||
+          type == FileSystemEntityType.link) {
+        stagedEntries[relativePath] = await _stageFile(
+          entity.path,
+          relativePath,
+          type,
+          existingEntries[relativePath],
+          fileModeEnabled,
+        );
+      } else if (type != FileSystemEntityType.notFound) {
+        throw UnsupportedGitFormatException(
+          'Cannot stage $relativePath: unsupported filesystem entry type.',
+        );
+      }
+    }
+  }
+
+  Future<GitIndexEntry> _stageFile(
+    String absolutePath,
+    String relativePath,
+    FileSystemEntityType type,
+    GitIndexEntry? existing,
+    bool fileModeEnabled,
+  ) async {
+    final isLink = type == FileSystemEntityType.link;
+    final content = isLink
+        ? utf8.encode(await Link(absolutePath).target())
+        : await File(absolutePath).readAsBytes();
+    final objectId = await writeObject(GitBlob(content));
+    final stat = isLink ? null : File(absolutePath).statSync();
+    final mode = isLink
+        ? GitFileMode.symbolicLink
+        : !fileModeEnabled && existing?.mode == GitFileMode.executableFile
+        ? GitFileMode.executableFile
+        : fileModeEnabled &&
+              stat != null &&
+              !Platform.isWindows &&
+              (stat.mode & 0x49) != 0
+        ? GitFileMode.executableFile
+        : GitFileMode.regularFile;
+    final modified = stat?.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+    final changed = stat?.changed ?? DateTime.fromMillisecondsSinceEpoch(0);
+    return GitIndexEntry(
+      path: relativePath,
+      mode: mode,
+      objectId: objectId,
+      ctimeSeconds: _epochSeconds(changed),
+      ctimeNanoseconds: _epochNanoseconds(changed),
+      mtimeSeconds: _epochSeconds(modified),
+      mtimeNanoseconds: _epochNanoseconds(modified),
+      size: stat?.size ?? content.length,
+    );
+  }
+
+  Future<bool> _fileModeEnabled() async {
+    if (Platform.isWindows) return false;
+    final value = (await getConfig('core.filemode'))?.toLowerCase();
+    if (value == null) return true;
+    return !const {'false', 'no', 'off', '0'}.contains(value);
+  }
+
+  Future<List<GitIndexEntry>> _headIndexEntries(String path) async {
+    final head = await readHead();
+    final headId = head.objectId;
+    if (headId == null) return [];
+    final commit = await requireCommit(headId);
+    var tree = await requireTree(commit.treeId);
+    final components = path.split('/');
+    for (var index = 0; index < components.length; index++) {
+      GitTreeEntry? found;
+      for (final entry in tree.entries) {
+        if (entry.name == components[index]) {
+          found = entry;
+          break;
+        }
+      }
+      if (found == null) return [];
+      final entryPath = components.take(index + 1).join('/');
+      final last = index == components.length - 1;
+      if (last) {
+        if (found.isDirectory) {
+          return await _flattenTree(found.objectId, entryPath);
+        }
+        return [
+          GitIndexEntry(
+            path: entryPath,
+            mode: found.mode,
+            objectId: found.objectId,
+          ),
+        ];
+      }
+      if (!found.isDirectory) return [];
+      tree = await requireTree(found.objectId);
+    }
+    return [];
+  }
+
+  Future<List<GitIndexEntry>> _flattenTree(
+    GitObjectId treeId,
+    String prefix,
+  ) async {
+    final tree = await requireTree(treeId);
+    final entries = <GitIndexEntry>[];
+    for (final entry in tree.entries) {
+      final path = '$prefix/${entry.name}';
+      if (entry.isDirectory) {
+        entries.addAll(await _flattenTree(entry.objectId, path));
+      } else {
+        entries.add(
+          GitIndexEntry(path: path, mode: entry.mode, objectId: entry.objectId),
+        );
+      }
+    }
+    return entries;
+  }
+
+  static int _epochSeconds(DateTime value) {
+    final seconds = value.millisecondsSinceEpoch ~/ 1000;
+    return seconds < 0 ? 0 : seconds;
+  }
+
+  static int _epochNanoseconds(DateTime value) {
+    final milliseconds = value.millisecondsSinceEpoch;
+    return milliseconds < 0 ? 0 : (milliseconds % 1000) * 1000000;
+  }
 
   Future<T?> _readObjectAs<T extends GitObject>(
     GitObjectId id,

@@ -92,8 +92,19 @@ absent; `writeIndex(index)` atomically replaces it using `index.lock`. The codec
 supports SHA-1 index versions 2, 3, and 4, including staged entries and cached
 stat fields. Unknown optional extensions (uppercase signatures) are preserved;
 unknown required extensions (lowercase signatures), split indexes, and paths
-that are not valid UTF-8 are not supported. These APIs read and write index data
-only; staging and working-tree operations are not implemented yet.
+that are not valid UTF-8 are not supported. Index parsing and writing do not
+perform staging or working-tree updates.
+
+## Staging
+
+`stage(path)` adds or updates a relative worktree path in the index; staging a
+missing path records its deletion, and staging a directory recurses without
+following symlinks. `unstage(path)` restores the path from HEAD, or removes it
+from the index if it was newly added. Regular files, executable bits (when
+`core.filemode` is enabled), and symlinks are supported. Absolute paths,
+traversal paths, symlinked parent directories, bare repositories, and submodule
+staging are rejected or unsupported. These methods update the index only; they
+do not create commits or modify working-tree files.
 
 ## Direct refs
 
