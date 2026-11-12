@@ -40,7 +40,7 @@ tests in this repository; it does not imply full Git compatibility.
 - [x] Add branch and tag listing/creation/deletion APIs.
 - [x] Add reflog support or document that reflogs are not maintained by the
       pure-Dart backend.
-- [ ] Create commits and update refs with compare-and-swap/lock-file semantics.
+- [x] Create commits and update refs with compare-and-swap/lock-file semantics.
 - [ ] Add history traversal, parent lookup, and commit/tree/blob navigation.
 - [ ] Add tests for invalid ref names, concurrent ref updates, and commit graphs.
 

@@ -246,6 +246,142 @@ void main() {
     );
   });
 
+  test('creates commits and updates refs with compare-and-swap', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final treeId = await repository.writeObject(GitTree(entries: []));
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    GitCommit commit(String message, {List<GitObjectId> parents = const []}) =>
+        GitCommit(
+          treeId: treeId,
+          author: signature,
+          committer: signature,
+          message: message,
+          parentIds: parents,
+        );
+
+    final firstCommit = commit('initial\n');
+    final firstId = await repository.createCommit(
+      firstCommit,
+      updateRef: 'refs/heads/main',
+    );
+    expect(firstId, firstCommit.id);
+    expect(await repository.resolveRef('HEAD'), firstId);
+
+    final secondCommit = commit('second\n', parents: [firstId]);
+    final secondId = await repository.createCommit(
+      secondCommit,
+      updateRef: 'refs/heads/main',
+      expectedOld: firstId,
+    );
+    expect(secondId, secondCommit.id);
+    expect(await repository.readRef('refs/heads/main'), secondId);
+    final storedSecond = await repository.requireTypedObject(secondId);
+    expect((storedSecond as GitCommit).parentIds, [firstId]);
+
+    final staleCommit = commit('stale update\n', parents: [firstId]);
+    await expectLater(
+      repository.createCommit(
+        staleCommit,
+        updateRef: 'refs/heads/main',
+        expectedOld: firstId,
+      ),
+      throwsA(isA<GitReferenceConflictException>()),
+    );
+    expect(await repository.readRef('refs/heads/main'), secondId);
+    expect(await repository.readObject(staleCommit.id), isNotNull);
+
+    Future<GitObjectId?> attemptConcurrentUpdate(GitCommit candidate) async {
+      try {
+        return await repository.createCommit(
+          candidate,
+          updateRef: 'refs/heads/main',
+          expectedOld: secondId,
+        );
+      } on GitReferenceConflictException {
+        return null;
+      }
+    }
+
+    final concurrentCommits = [
+      commit('concurrent A\n', parents: [secondId]),
+      commit('concurrent B\n', parents: [secondId]),
+    ];
+    final concurrentResults = await Future.wait(
+      concurrentCommits.map(attemptConcurrentUpdate),
+    );
+    final successfulUpdates = concurrentResults.whereType<GitObjectId>();
+    expect(successfulUpdates, hasLength(1));
+    expect(
+      await repository.readRef('refs/heads/main'),
+      successfulUpdates.single,
+    );
+
+    await expectLater(
+      repository.createCommit(commit('invalid ref\n'), updateRef: 'bad-name'),
+      throwsA(isA<GitReferenceFormatException>()),
+    );
+    await expectLater(
+      repository.createCommit(
+        commit('expected old without ref\n'),
+        expectedOld: firstId,
+      ),
+      throwsArgumentError,
+    );
+  });
+
+  test(
+    'native commit creation interoperates and compare-and-swaps refs',
+    () async {
+      final repository = await GitRepository.init(
+        temporaryDirectory,
+        backend: GitBackendType.native,
+      );
+      final treeId = await repository.writeObject(GitTree(entries: []));
+      final signature = GitSignature(
+        name: 'Dart Git',
+        email: 'dart@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      final firstCommit = GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'native initial\n',
+      );
+      final firstId = await repository.createCommit(
+        firstCommit,
+        updateRef: 'refs/heads/main',
+      );
+      final secondCommit = GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'native second\n',
+        parentIds: [firstId],
+      );
+      final secondId = await repository.createCommit(
+        secondCommit,
+        updateRef: 'refs/heads/main',
+        expectedOld: firstId,
+      );
+      final result = await Process.run('git', [
+        '-C',
+        temporaryDirectory.path,
+        'rev-parse',
+        'refs/heads/main',
+      ]);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      expect(GitObjectId.parse((result.stdout as String).trim()), secondId);
+    },
+    skip: nativeGitSkip,
+  );
+
   test('lists, creates, and deletes branches and tags', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final commitId = await _writeCommit(repository);

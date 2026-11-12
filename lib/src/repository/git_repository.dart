@@ -2,9 +2,11 @@ import 'dart:io';
 
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/core/git_signature.dart';
+import 'package:dart_git/src/objects/commit.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/objects/tag.dart';
+import 'package:dart_git/src/objects/tree.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
@@ -82,6 +84,56 @@ class GitRepository {
   /// Writes an object to the repository.
   Future<GitObjectId> writeObject(GitObject object) =>
       backend.writeObject(object);
+
+  /// Writes [commit] after verifying its tree and parent commits exist.
+  ///
+  /// When [updateRef] is provided without [expectedOld], the ref is created
+  /// only if it does not already exist. When [expectedOld] is provided, the
+  /// existing ref is updated only if it still points to that ID. If
+  /// [updateRef] is omitted, only the commit object is written.
+  ///
+  /// A ref-update conflict can leave the newly written commit unreachable,
+  /// which is normal for Git's object database.
+  Future<GitObjectId> createCommit(
+    GitCommit commit, {
+    String? updateRef,
+    GitObjectId? expectedOld,
+  }) async {
+    if (updateRef == null && expectedOld != null) {
+      throw ArgumentError('expectedOld requires updateRef.');
+    }
+    if (updateRef != null) GitReferenceName.validate(updateRef);
+    if (expectedOld != null) requireSha1RefId(expectedOld);
+
+    final tree = await requireTypedObject(commit.treeId);
+    if (tree is! GitTree) {
+      throw ArgumentError.value(
+        commit.treeId,
+        'commit.treeId',
+        'A commit must reference a tree object.',
+      );
+    }
+    for (final parentId in commit.parentIds) {
+      final parent = await requireTypedObject(parentId);
+      if (parent is! GitCommit) {
+        throw ArgumentError.value(
+          parentId,
+          'commit.parentIds',
+          'Commit parents must reference commit objects.',
+        );
+      }
+    }
+
+    final id = await writeObject(commit);
+    if (updateRef != null) {
+      if (expectedOld == null) {
+        await backend.createRef(updateRef, id);
+      } else {
+        await backend.updateRef(updateRef, id, expectedOld: expectedOld);
+      }
+    }
+    return id;
+  }
 
   /// Reads the last local config value for [key], or returns `null` if unset.
   Future<String?> getConfig(String key) => backend.getConfig(key);

@@ -83,7 +83,12 @@ throws `GitObjectNotFoundException` instead.
 names such as `refs/heads/topic`. Ref creation/update uses lock files in pure
 Dart and Git's `update-ref` compare-and-swap behavior in the native backend.
 `updateRef`/`deleteRef` accept an `expectedOld` ID to reject stale updates.
-`resolveRef(name)` follows symbolic refs. `readHead()` returns a `GitHead` that
+`createCommit(commit, updateRef: ...)` validates the referenced tree and parent
+commits before writing. Without `updateRef`, it only stores the commit object;
+with a ref and no `expectedOld`, it creates that ref only if absent. Supplying
+`expectedOld` compare-and-swaps an existing ref. A failed ref update may leave an
+unreachable commit object, as is normal in Git. `resolveRef(name)` follows
+symbolic refs. `readHead()` returns a `GitHead` that
 identifies an attached, unborn, or detached HEAD; use `setHeadSymbolic(target)`
 to attach HEAD or `setHeadDetached(id)` to detach it. `readRef` remains a
 low-level direct-ref read and does not follow symbolic refs. `listBranches()`
