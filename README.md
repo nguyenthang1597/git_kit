@@ -106,6 +106,12 @@ traversal paths, symlinked parent directories, bare repositories, and submodule
 staging are rejected or unsupported. These methods update the index only; they
 do not create commits or modify working-tree files.
 
+`status()` returns `GitStatus` entries with separate staged and unstaged
+`GitStatusChange` values for added, modified, deleted, renamed, type-changed,
+untracked, or conflicted paths. Staged rename detection matches identical object
+IDs and modes. Ignore rules and filesystem metadata shortcuts are not applied, so
+status reads and hashes working-tree file contents.
+
 ## Direct refs
 
 `readRef`, `createRef`, `updateRef`, and `deleteRef` operate on fully qualified

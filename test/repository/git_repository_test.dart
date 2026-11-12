@@ -372,6 +372,187 @@ void main() {
     },
   );
 
+  test(
+    'reports staged, unstaged, untracked, deleted, and renamed paths',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      const renameContent = 'rename candidate\n';
+      final renameBlobId = await repository.writeObject(
+        GitBlob.text(renameContent),
+      );
+      final originalBlobId = await repository.writeObject(
+        GitBlob.text('original\n'),
+      );
+      final deletedBlobId = await repository.writeObject(
+        GitBlob.text('delete me\n'),
+      );
+      final headTreeId = await repository.writeObject(
+        GitTree(
+          entries: [
+            GitTreeEntry(
+              name: 'delete.txt',
+              mode: GitFileMode.regularFile,
+              objectId: deletedBlobId,
+            ),
+            GitTreeEntry(
+              name: 'modify.txt',
+              mode: GitFileMode.regularFile,
+              objectId: originalBlobId,
+            ),
+            GitTreeEntry(
+              name: 'oldname.txt',
+              mode: GitFileMode.regularFile,
+              objectId: renameBlobId,
+            ),
+          ],
+        ),
+      );
+      final signature = GitSignature(
+        name: 'Dart Git',
+        email: 'dart@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      await repository.createCommit(
+        GitCommit(
+          treeId: headTreeId,
+          author: signature,
+          committer: signature,
+          message: 'status base\n',
+        ),
+        updateRef: 'refs/heads/main',
+      );
+      await repository.writeIndex(
+        GitIndex(
+          entries: [
+            GitIndexEntry(
+              path: 'delete.txt',
+              mode: GitFileMode.regularFile,
+              objectId: deletedBlobId,
+            ),
+            GitIndexEntry(
+              path: 'modify.txt',
+              mode: GitFileMode.regularFile,
+              objectId: originalBlobId,
+            ),
+            GitIndexEntry(
+              path: 'oldname.txt',
+              mode: GitFileMode.regularFile,
+              objectId: renameBlobId,
+            ),
+          ],
+        ),
+      );
+      await File('${temporaryDirectory.path}/delete.txt')
+          .writeAsString('delete me\n');
+      await File('${temporaryDirectory.path}/modify.txt')
+          .writeAsString('original\n');
+      await File('${temporaryDirectory.path}/oldname.txt')
+          .writeAsString(renameContent);
+      expect((await repository.status()).isClean, isTrue);
+
+      await File('${temporaryDirectory.path}/modify.txt')
+          .writeAsString('modified\n');
+      var status = await repository.status();
+      expect(status.entries.single.path, 'modify.txt');
+      expect(status.entries.single.unstaged, GitStatusChange.modified);
+
+      await repository.stage('modify.txt');
+      await File('${temporaryDirectory.path}/modify.txt')
+          .writeAsString('modified again\n');
+      await File('${temporaryDirectory.path}/untracked.txt')
+          .writeAsString('untracked\n');
+      status = await repository.status();
+      final modifiedStatus = status.entries.singleWhere(
+        (entry) => entry.path == 'modify.txt',
+      );
+      expect(modifiedStatus.staged, GitStatusChange.modified);
+      expect(modifiedStatus.unstaged, GitStatusChange.modified);
+      expect(
+        status.entries
+            .singleWhere((entry) => entry.path == 'untracked.txt')
+            .unstaged,
+        GitStatusChange.untracked,
+      );
+
+      await repository.stage('untracked.txt');
+      await File('${temporaryDirectory.path}/delete.txt').delete();
+      await repository.stage('delete.txt');
+      await File('${temporaryDirectory.path}/oldname.txt')
+          .rename('${temporaryDirectory.path}/renamed.txt');
+      await repository.stage('oldname.txt');
+      await repository.stage('renamed.txt');
+
+      status = await repository.status();
+      expect(status.hasStagedChanges, isTrue);
+      expect(status.hasUnstagedChanges, isTrue);
+      expect(
+        status.entries
+            .singleWhere((entry) => entry.path == 'delete.txt')
+            .staged,
+        GitStatusChange.deleted,
+      );
+      expect(
+        status.entries
+            .singleWhere((entry) => entry.path == 'untracked.txt')
+            .staged,
+        GitStatusChange.added,
+      );
+      final renameStatus = status.entries.singleWhere(
+        (entry) => entry.path == 'renamed.txt',
+      );
+      expect(renameStatus.staged, GitStatusChange.renamed);
+      expect(renameStatus.oldPath, 'oldname.txt');
+      expect(
+        status.entries.any((entry) => entry.path == 'oldname.txt'),
+        isFalse,
+      );
+    },
+  );
+
+  test('reports unmerged index entries as conflicts', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final firstId = await repository.writeObject(GitBlob.text('ours'));
+    final secondId = await repository.writeObject(GitBlob.text('theirs'));
+    await repository.writeIndex(
+      GitIndex(
+        entries: [
+          GitIndexEntry(
+            path: 'conflict.txt',
+            mode: GitFileMode.regularFile,
+            objectId: firstId,
+            stage: 2,
+          ),
+          GitIndexEntry(
+            path: 'conflict.txt',
+            mode: GitFileMode.regularFile,
+            objectId: secondId,
+            stage: 3,
+          ),
+        ],
+      ),
+    );
+
+    final status = await repository.status();
+    expect(status.entries.single.path, 'conflict.txt');
+    expect(status.entries.single.staged, GitStatusChange.conflicted);
+  });
+
+  test('native status reports index and worktree changes', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    await File('${temporaryDirectory.path}/native.txt')
+        .writeAsString('content');
+    expect((await repository.status()).entries.single.isUntracked, isTrue);
+
+    await repository.stage('native.txt');
+    final status = await repository.status();
+    expect(status.entries.single.staged, GitStatusChange.added);
+    expect(status.entries.single.unstaged, isNull);
+  }, skip: nativeGitSkip);
+
   test('reads and updates local config in the pure-Dart backend', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     expect(await repository.getConfig('core.repositoryformatversion'), '0');

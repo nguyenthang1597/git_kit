@@ -20,6 +20,7 @@ import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
+import 'package:dart_git/src/repository/git_status.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
@@ -119,6 +120,84 @@ class GitRepository {
           !entry.path.startsWith('$relativePath/');
     }).toList()..addAll(stagedEntries.values);
     await writeIndex(GitIndex(version: index.version, entries: updatedEntries));
+  }
+
+  /// Compares HEAD, the index, and the worktree without modifying the repo.
+  ///
+  /// Reports staged and unstaged changes separately. Untracked files are
+  /// included; ignore rules are not evaluated.
+  Future<GitStatus> status() async {
+    await _requireWorktree();
+    final index = await readIndex();
+    final headEntries = {
+      for (final entry in await _allHeadIndexEntries()) entry.path: entry,
+    };
+    final indexedEntries = <String, GitIndexEntry>{};
+    final conflictedPaths = <String>{};
+    for (final entry in index.entries) {
+      if (entry.stage == 0) {
+        indexedEntries[entry.path] = entry;
+      } else {
+        conflictedPaths.add(entry.path);
+      }
+    }
+    final fileModeEnabled = await _fileModeEnabled();
+    final worktreeEntries = <String, _WorkingTreeEntry>{};
+    await _collectWorktreeEntries(
+      directory.path,
+      '',
+      indexedEntries,
+      worktreeEntries,
+      fileModeEnabled,
+    );
+
+    final paths = <String>{
+      ...headEntries.keys,
+      ...indexedEntries.keys,
+      ...worktreeEntries.keys,
+      ...conflictedPaths,
+    };
+    final stagedChanges = <String, GitStatusChange>{};
+    for (final path in paths) {
+      if (conflictedPaths.contains(path)) {
+        stagedChanges[path] = GitStatusChange.conflicted;
+        continue;
+      }
+      final change = _compareIndexToHead(
+        headEntries[path],
+        indexedEntries[path],
+      );
+      if (change != null) stagedChanges[path] = change;
+    }
+    final renamedFrom = _detectStagedRenames(
+      stagedChanges,
+      headEntries,
+      indexedEntries,
+    );
+
+    final statusEntries = <GitStatusEntry>[];
+    for (final path in paths) {
+      final staged = stagedChanges[path];
+      final unstaged = conflictedPaths.contains(path)
+          ? null
+          : _compareWorktreeToIndex(
+              path,
+              headEntries,
+              indexedEntries,
+              worktreeEntries,
+            );
+      if (staged == null && unstaged == null) continue;
+      statusEntries.add(
+        GitStatusEntry(
+          path: path,
+          staged: staged,
+          unstaged: unstaged,
+          oldPath: renamedFrom[path],
+        ),
+      );
+    }
+    statusEntries.sort((left, right) => left.path.compareTo(right.path));
+    return GitStatus(entries: statusEntries);
   }
 
   /// Removes staged changes for [path], restoring its HEAD version when
@@ -448,6 +527,174 @@ class GitRepository {
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
 
+  Future<List<GitIndexEntry>> _allHeadIndexEntries() async {
+    final head = await readHead();
+    final headId = head.objectId;
+    if (headId == null) return [];
+    final commit = await requireCommit(headId);
+    return await _flattenTree(commit.treeId, '');
+  }
+
+  Future<void> _collectWorktreeEntries(
+    String absoluteDirectory,
+    String relativeDirectory,
+    Map<String, GitIndexEntry> indexedEntries,
+    Map<String, _WorkingTreeEntry> worktreeEntries,
+    bool fileModeEnabled,
+  ) async {
+    await for (final entity in Directory(
+      absoluteDirectory,
+    ).list(followLinks: false)) {
+      final name = entity.path.split(Platform.pathSeparator).last;
+      if (name == '.git') continue;
+      final path = relativeDirectory.isEmpty
+          ? name
+          : '$relativeDirectory/$name';
+      final type = FileSystemEntity.typeSync(entity.path, followLinks: false);
+      if (type == FileSystemEntityType.directory) {
+        await _collectWorktreeEntries(
+          entity.path,
+          path,
+          indexedEntries,
+          worktreeEntries,
+          fileModeEnabled,
+        );
+      } else if (type == FileSystemEntityType.file ||
+          type == FileSystemEntityType.link) {
+        final isLink = type == FileSystemEntityType.link;
+        final content = isLink
+            ? utf8.encode(await Link(entity.path).target())
+            : await File(entity.path).readAsBytes();
+        final stat = isLink ? null : File(entity.path).statSync();
+        worktreeEntries[path] = _WorkingTreeEntry(
+          objectId: GitBlob(content).id,
+          mode: _modeForFile(
+            isLink: isLink,
+            stat: stat,
+            existing: indexedEntries[path],
+            fileModeEnabled: fileModeEnabled,
+          ),
+        );
+      } else if (type != FileSystemEntityType.notFound) {
+        throw UnsupportedGitFormatException(
+          'Cannot inspect $path: unsupported filesystem entry type.',
+        );
+      }
+    }
+  }
+
+  GitFileMode _modeForFile({
+    required bool isLink,
+    required FileStat? stat,
+    required GitIndexEntry? existing,
+    required bool fileModeEnabled,
+  }) {
+    if (isLink) return GitFileMode.symbolicLink;
+    if (!fileModeEnabled) {
+      return existing?.mode == GitFileMode.executableFile
+          ? GitFileMode.executableFile
+          : GitFileMode.regularFile;
+    }
+    if (!Platform.isWindows && stat != null && (stat.mode & 0x49) != 0) {
+      return GitFileMode.executableFile;
+    }
+    return GitFileMode.regularFile;
+  }
+
+  static GitStatusChange? _compareIndexToHead(
+    GitIndexEntry? head,
+    GitIndexEntry? index,
+  ) {
+    if (head == null) return index == null ? null : GitStatusChange.added;
+    if (index == null) return GitStatusChange.deleted;
+    return _compareEntries(
+      head.objectId,
+      head.mode,
+      index.objectId,
+      index.mode,
+    );
+  }
+
+  static GitStatusChange? _compareWorktreeToIndex(
+    String path,
+    Map<String, GitIndexEntry> headEntries,
+    Map<String, GitIndexEntry> indexedEntries,
+    Map<String, _WorkingTreeEntry> worktreeEntries,
+  ) {
+    final index = indexedEntries[path];
+    final worktree = worktreeEntries[path];
+    if (index == null) {
+      if (worktree == null) return null;
+      return headEntries.containsKey(path)
+          ? GitStatusChange.added
+          : GitStatusChange.untracked;
+    }
+    if (worktree == null) return GitStatusChange.deleted;
+    return _compareEntries(
+      index.objectId,
+      index.mode,
+      worktree.objectId,
+      worktree.mode,
+    );
+  }
+
+  static GitStatusChange? _compareEntries(
+    GitObjectId leftId,
+    GitFileMode leftMode,
+    GitObjectId rightId,
+    GitFileMode rightMode,
+  ) {
+    if (leftId == rightId && leftMode == rightMode) return null;
+    if (_isDifferentEntryType(leftMode, rightMode)) {
+      return GitStatusChange.typeChanged;
+    }
+    return GitStatusChange.modified;
+  }
+
+  static bool _isDifferentEntryType(GitFileMode left, GitFileMode right) =>
+      (left == GitFileMode.symbolicLink) !=
+          (right == GitFileMode.symbolicLink) ||
+      (left == GitFileMode.gitlink) != (right == GitFileMode.gitlink);
+
+  static Map<String, String> _detectStagedRenames(
+    Map<String, GitStatusChange> changes,
+    Map<String, GitIndexEntry> headEntries,
+    Map<String, GitIndexEntry> indexedEntries,
+  ) {
+    final deleted = changes.entries
+        .where((entry) => entry.value == GitStatusChange.deleted)
+        .map((entry) => entry.key)
+        .toList();
+    final added = changes.entries
+        .where((entry) => entry.value == GitStatusChange.added)
+        .map((entry) => entry.key)
+        .toList();
+    final matches = <String, String>{};
+    for (final newPath in added) {
+      final newEntry = indexedEntries[newPath]!;
+      final candidates = deleted.where((oldPath) {
+        final oldEntry = headEntries[oldPath]!;
+        return oldEntry.objectId == newEntry.objectId &&
+            oldEntry.mode == newEntry.mode;
+      }).toList();
+      if (candidates.length == 1) matches[newPath] = candidates.single;
+    }
+
+    final oldPathCounts = <String, int>{};
+    for (final oldPath in matches.values) {
+      oldPathCounts.update(oldPath, (count) => count + 1, ifAbsent: () => 1);
+    }
+    final renamedFrom = <String, String>{};
+    for (final match in matches.entries) {
+      if (oldPathCounts[match.value] == 1) {
+        changes[match.key] = GitStatusChange.renamed;
+        changes.remove(match.value);
+        renamedFrom[match.key] = match.value;
+      }
+    }
+    return renamedFrom;
+  }
+
   Future<void> _requireWorktree() async {
     final bare = (await getConfig('core.bare'))?.toLowerCase();
     final gitMarker = File('${directory.path}${Platform.pathSeparator}.git');
@@ -569,16 +816,12 @@ class GitRepository {
         : await File(absolutePath).readAsBytes();
     final objectId = await writeObject(GitBlob(content));
     final stat = isLink ? null : File(absolutePath).statSync();
-    final mode = isLink
-        ? GitFileMode.symbolicLink
-        : !fileModeEnabled && existing?.mode == GitFileMode.executableFile
-        ? GitFileMode.executableFile
-        : fileModeEnabled &&
-              stat != null &&
-              !Platform.isWindows &&
-              (stat.mode & 0x49) != 0
-        ? GitFileMode.executableFile
-        : GitFileMode.regularFile;
+    final mode = _modeForFile(
+      isLink: isLink,
+      stat: stat,
+      existing: existing,
+      fileModeEnabled: fileModeEnabled,
+    );
     final modified = stat?.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
     final changed = stat?.changed ?? DateTime.fromMillisecondsSinceEpoch(0);
     return GitIndexEntry(
@@ -643,7 +886,7 @@ class GitRepository {
     final tree = await requireTree(treeId);
     final entries = <GitIndexEntry>[];
     for (final entry in tree.entries) {
-      final path = '$prefix/${entry.name}';
+      final path = prefix.isEmpty ? entry.name : '$prefix/${entry.name}';
       if (entry.isDirectory) {
         entries.addAll(await _flattenTree(entry.objectId, path));
       } else {
@@ -720,4 +963,11 @@ class GitRepository {
       GitBackendType.native => NativeGitBackend(directory: directory),
     };
   }
+}
+
+class _WorkingTreeEntry {
+  const new({required this.objectId, required this.mode});
+
+  final GitFileMode mode;
+  final GitObjectId objectId;
 }
