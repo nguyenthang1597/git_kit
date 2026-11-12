@@ -67,6 +67,62 @@ void main() {
     expect(await repository.getConfig('missing.key'), isNull);
   });
 
+  test('throws typed errors for repository and object failures', () async {
+    await expectLater(
+      GitRepository.open(Directory('${temporaryDirectory.path}/missing')),
+      throwsA(isA<GitRepositoryNotFoundException>()),
+    );
+
+    final repository = await GitRepository.init(temporaryDirectory);
+    final missingId = GitObjectId.parse(
+      '0000000000000000000000000000000000000001',
+    );
+    expect(await repository.readObject(missingId), isNull);
+    await expectLater(
+      repository.requireObject(missingId),
+      throwsA(isA<GitObjectNotFoundException>()),
+    );
+    await expectLater(
+      repository.readObject(
+        GitObjectId.parse(
+          List<String>.filled(64, 'a').join(),
+          algorithm: GitHashAlgorithm.sha256,
+        ),
+      ),
+      throwsA(isA<UnsupportedGitFormatException>()),
+    );
+  });
+
+  test('reports corrupt loose objects with a typed error', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final id = GitObjectId.parse('0000000000000000000000000000000000000002');
+    final objectFile = File(
+      '${temporaryDirectory.path}/.git/objects/${id.hex.substring(0, 2)}/'
+      '${id.hex.substring(2)}',
+    );
+    await objectFile.parent.create(recursive: true);
+    await objectFile.writeAsBytes(
+      ZLibEncoder().convert('bad object'.codeUnits),
+    );
+
+    await expectLater(
+      repository.readObject(id),
+      throwsA(isA<GitObjectFormatException>()),
+    );
+  });
+
+  test('wraps native process launch failures in a typed error', () async {
+    final backend = NativeGitBackend(
+      directory: Directory('${temporaryDirectory.path}/missing'),
+    );
+    final id = GitObjectId.parse('0000000000000000000000000000000000000001');
+
+    await expectLater(
+      backend.readObject(id),
+      throwsA(isA<GitProcessException>()),
+    );
+  });
+
   test('opens a repository when called from a nested directory', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final blob = GitBlob.text('nested lookup');

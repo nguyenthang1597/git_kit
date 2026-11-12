@@ -7,6 +7,7 @@ import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
+import 'package:dart_git/src/repository/git_exception.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
@@ -23,12 +24,10 @@ class NativeGitBackend implements GitBackend {
   @override
   Future<bool> get isRepository async {
     if (!directory.existsSync()) return false;
-    final result = await Process.run(
-      'git',
-      ['-C', directory.path, 'rev-parse', '--git-dir'],
-      stdoutEncoding: utf8,
-      stderrEncoding: utf8,
-    );
+    final result = await _runGit([
+      'rev-parse',
+      '--git-dir',
+    ], checkExitCode: false);
     return result.exitCode == 0;
   }
 
@@ -45,11 +44,16 @@ class NativeGitBackend implements GitBackend {
     final output = result.stdout as String;
     if (result.exitCode == 1 && output.isEmpty) return null;
     if (result.exitCode != 0) {
-      throw ProcessException(
-        'git',
-        ['config', '--local', '--null', '--get-all', parsedKey.canonicalName],
-        result.stderr as String,
-        result.exitCode,
+      throw GitProcessException(
+        arguments: [
+          'config',
+          '--local',
+          '--null',
+          '--get-all',
+          parsedKey.canonicalName,
+        ],
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
       );
     }
 
@@ -83,28 +87,47 @@ class NativeGitBackend implements GitBackend {
       checkExitCode: false,
     );
     if (result.exitCode != 0) {
-      throw ProcessException(
-        'git',
-        ['cat-file', '--batch'],
-        result.stderr as String,
-        result.exitCode,
+      throw GitProcessException(
+        arguments: ['cat-file', '--batch'],
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
       );
     }
 
     final bytes = _bytes(result.stdout);
     final lineEnd = bytes.indexOf(10);
-    if (lineEnd < 0) throw FormatException('Invalid cat-file response for $id');
-    final header = ascii.decode(bytes.sublist(0, lineEnd));
+    if (lineEnd < 0) {
+      throw GitObjectFormatException(
+        'Invalid cat-file response for $id.',
+        objectId: id,
+      );
+    }
+    late final String header;
+    try {
+      header = ascii.decode(bytes.sublist(0, lineEnd));
+    } on FormatException catch (error) {
+      throw GitObjectFormatException(
+        'Invalid cat-file header for $id.',
+        cause: error,
+        objectId: id,
+      );
+    }
     if (header == '${id.hex} missing') return null;
 
     final fields = header.split(' ');
     if (fields.length != 3 || fields[0] != id.hex) {
-      throw FormatException('Invalid cat-file response for $id: $header');
+      throw GitObjectFormatException(
+        'Invalid cat-file response for $id: $header',
+        objectId: id,
+      );
     }
     final type = _parseType(fields[1]);
     final size = int.tryParse(fields[2]);
     if (size == null || bytes.length < lineEnd + 1 + size + 1) {
-      throw FormatException('Invalid cat-file object size for $id');
+      throw GitObjectFormatException(
+        'Invalid cat-file object size for $id.',
+        objectId: id,
+      );
     }
     final content = bytes.sublist(lineEnd + 1, lineEnd + 1 + size);
     final serialized = <int>[
@@ -112,7 +135,10 @@ class NativeGitBackend implements GitBackend {
       ...content,
     ];
     if (GitObjectId.hash(serialized) != id) {
-      throw FormatException('Object hash does not match $id');
+      throw GitObjectFormatException(
+        'Object hash does not match $id.',
+        objectId: id,
+      );
     }
     return GitStoredObject(id: id, type: type, content: content);
   }
@@ -131,7 +157,10 @@ class NativeGitBackend implements GitBackend {
         : ascii.decode(_bytes(result.stdout));
     final id = GitObjectId.parse(output.trim());
     if (id != object.id) {
-      throw StateError('Git returned an unexpected object ID: $id');
+      throw GitObjectFormatException(
+        'Git returned an unexpected object ID: $id',
+        objectId: id,
+      );
     }
     return id;
   }
@@ -142,11 +171,21 @@ class NativeGitBackend implements GitBackend {
     bool binaryOutput = false,
     bool checkExitCode = true,
   }) async {
-    final process = await Process.start(
-      'git',
-      arguments,
-      workingDirectory: directory.path,
-    );
+    late final Process process;
+    try {
+      process = await Process.start(
+        'git',
+        arguments,
+        workingDirectory: directory.path,
+      );
+    } on ProcessException catch (error) {
+      throw GitProcessException(
+        arguments: arguments,
+        exitCode: error.errorCode,
+        stderr: '',
+        cause: error,
+      );
+    }
     final stdoutFuture = process.stdout.expand((chunk) => chunk).toList();
     final stderrFuture = process.stderr.transform(utf8.decoder).join();
     if (input != null) process.stdin.add(input);
@@ -162,11 +201,10 @@ class NativeGitBackend implements GitBackend {
       stderr,
     );
     if (checkExitCode && result.exitCode != 0) {
-      throw ProcessException(
-        'git',
-        arguments,
-        result.stderr as String,
-        result.exitCode,
+      throw GitProcessException(
+        arguments: arguments,
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
       );
     }
     return result;
@@ -179,13 +217,17 @@ class NativeGitBackend implements GitBackend {
       GitObjectType.values.firstWhere(
         (type) => type.name == value,
         orElse: () {
-          throw FormatException('Unsupported Git object type: $value');
+          throw UnsupportedGitFormatException(
+            'Unsupported Git object type: $value',
+          );
         },
       );
 
   static void _requireSha1(GitObjectId id) {
     if (id.algorithm != GitHashAlgorithm.sha1) {
-      throw ArgumentError('Only SHA-1 repositories are currently supported');
+      throw const UnsupportedGitFormatException(
+        'Only SHA-1 repositories are currently supported.',
+      );
     }
   }
 }

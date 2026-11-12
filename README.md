@@ -62,6 +62,12 @@ lines and supports standard sections, quoted subsections, and common quoted-valu
 escapes; it retains but does not evaluate includes. Configuration changes are
 not currently synchronized across concurrent pure-Dart writers.
 
+Repository operations expose typed `GitException` subclasses. Use
+`GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
+`GitObjectFormatException`, `UnsupportedGitFormatException`, and
+`GitProcessException` to handle common failures. `readObject` returns `null` for
+an absent object; `requireObject` throws `GitObjectNotFoundException` instead.
+
 Both backends currently support SHA-1 repositories and loose object read/write;
 working-tree commands, refs/branches, packfiles, and SHA-256 repositories are
 not implemented yet.

@@ -20,8 +20,8 @@ tests in this repository; it does not imply full Git compatibility.
       discovery from nested paths.
 - [x] Add local repository configuration reading/writing and preserve existing
       config during initialization.
-- [ ] Add a typed error model for invalid repositories, missing objects,
-      unsupported formats, and native Git process failures.
+- [x] Add typed errors for invalid repositories, missing required objects,
+      unsupported formats, malformed objects, and native Git process failures.
 - [ ] Parse stored objects into typed `GitBlob`, `GitTree`, `GitCommit`, and
       `GitTag` instances, with malformed-object validation and round-trip tests.
 - [ ] Test malformed/corrupt loose objects, missing IDs, binary data, empty

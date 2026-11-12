@@ -7,6 +7,7 @@ import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
+import 'package:dart_git/src/repository/git_exception.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
 class DartGitBackend implements GitBackend {
@@ -43,7 +44,7 @@ class DartGitBackend implements GitBackend {
   Future<Directory> _objectsDirectory() async {
     final gitDirectory = await _resolveGitDirectory();
     if (gitDirectory == null) {
-      throw StateError('Not a Git repository: ${directory.path}');
+      throw GitRepositoryNotFoundException(directory.path);
     }
     return await _objectStoreDirectory(gitDirectory);
   }
@@ -68,7 +69,7 @@ class DartGitBackend implements GitBackend {
   Future<File> _configFile() async {
     final gitDirectory = await _resolveGitDirectory();
     if (gitDirectory == null) {
-      throw StateError('Not a Git repository: ${directory.path}');
+      throw GitRepositoryNotFoundException(directory.path);
     }
     final commonDirectory = await _commonGitDirectory(gitDirectory);
     return File('${commonDirectory.path}/config');
@@ -142,27 +143,58 @@ class DartGitBackend implements GitBackend {
     );
     if (!file.existsSync()) return null;
 
-    final serialized = Uint8List.fromList(
-      ZLibDecoder().convert(await file.readAsBytes()),
-    );
+    late final Uint8List serialized;
+    try {
+      serialized = Uint8List.fromList(
+        ZLibDecoder().convert(await file.readAsBytes()),
+      );
+    } on Object catch (error) {
+      throw GitObjectFormatException(
+        'Unable to decompress loose object $id.',
+        cause: error,
+        objectId: id,
+      );
+    }
     final separator = serialized.indexOf(0);
     if (separator < 0) {
-      throw FormatException('Invalid loose object header for $id');
+      throw GitObjectFormatException(
+        'Invalid loose object header for $id.',
+        objectId: id,
+      );
     }
 
-    final header = ascii.decode(serialized.sublist(0, separator));
+    late final String header;
+    try {
+      header = ascii.decode(serialized.sublist(0, separator));
+    } on FormatException catch (error) {
+      throw GitObjectFormatException(
+        'Invalid loose object header for $id.',
+        cause: error,
+        objectId: id,
+      );
+    }
     final match = RegExp(r'^(blob|tree|commit|tag) ([0-9]+)$')
         .firstMatch(header);
     if (match == null) {
-      throw FormatException('Invalid loose object header for $id');
+      throw GitObjectFormatException(
+        'Invalid loose object header for $id.',
+        objectId: id,
+      );
     }
     final type = _parseType(match.group(1)!);
     final content = serialized.sublist(separator + 1);
-    if (content.length != int.parse(match.group(2)!)) {
-      throw FormatException('Invalid loose object size for $id');
+    final declaredSize = int.tryParse(match.group(2)!);
+    if (declaredSize == null || content.length != declaredSize) {
+      throw GitObjectFormatException(
+        'Invalid loose object size for $id.',
+        objectId: id,
+      );
     }
     if (GitObjectId.hash(serialized) != id) {
-      throw FormatException('Loose object hash does not match $id');
+      throw GitObjectFormatException(
+        'Loose object hash does not match $id.',
+        objectId: id,
+      );
     }
 
     return GitStoredObject(id: id, type: type, content: content);
@@ -207,7 +239,9 @@ class DartGitBackend implements GitBackend {
 
   static void _requireSha1(GitObjectId id) {
     if (id.algorithm != GitHashAlgorithm.sha1) {
-      throw ArgumentError('Only SHA-1 repositories are currently supported');
+      throw const UnsupportedGitFormatException(
+        'Only SHA-1 repositories are currently supported.',
+      );
     }
   }
 }

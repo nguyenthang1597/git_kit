@@ -4,6 +4,7 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/repository/dart_git_backend.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
+import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
@@ -44,17 +45,20 @@ class GitRepository {
       candidate = parent;
     }
 
-    throw ArgumentError.value(
-      directory.path,
-      'directory',
-      'Not inside a supported Git repository',
-    );
+    throw GitRepositoryNotFoundException(directory.path);
   }
 
   final GitBackend backend;
 
   /// Reads an object by ID, or returns `null` if it is absent.
   Future<GitStoredObject?> readObject(GitObjectId id) => backend.readObject(id);
+
+  /// Reads an object by ID, throwing when it is absent.
+  Future<GitStoredObject> requireObject(GitObjectId id) async {
+    final object = await readObject(id);
+    if (object == null) throw GitObjectNotFoundException(id);
+    return object;
+  }
 
   /// Writes an object to the repository.
   Future<GitObjectId> writeObject(GitObject object) =>
