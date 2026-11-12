@@ -103,23 +103,35 @@ missing path records its deletion, and staging a directory recurses without
 following symlinks. `unstage(path)` restores the path from HEAD, or removes it
 from the index if it was newly added. Regular files, executable bits (when
 `core.filemode` is enabled), and symlinks are supported. Absolute paths,
-traversal paths, symlinked parent directories, bare repositories, and submodule
-staging are rejected or unsupported. These methods update the index only; they
-do not create commits or modify working-tree files.
+traversal or non-normalized paths, symlinked parent directories, bare
+repositories, and submodule staging are rejected or unsupported. These methods
+update the index only; they do not create commits or modify working-tree files.
+
+Ignore handling supports `.gitignore` files at the worktree root and nested
+directories, plus `.git/info/exclude`. Supported patterns include `*`, `?`,
+`**`, character classes, directory-only and root-anchored patterns, and `!`
+negation. This is a practical subset of Git's ignore syntax; global excludes,
+quoted trailing spaces, and some edge cases in Git's pattern rules are not
+implemented. Ignored untracked files are omitted from status and directory
+staging; tracked files remain visible and stageable even if a rule matches them.
+Checkout separately checks destination collisions so an ignored untracked file
+is never overwritten.
 
 `checkout(commitId)` checks out a commit with detached HEAD;
 `checkoutBranch(name)` attaches HEAD to a local branch. `reset(commitId)` moves
 the currently checked-out branch using an expected-old ref update. These
 operations refuse to proceed if status reports staged, unstaged, conflicted, or
-untracked paths. This conservative policy does not evaluate ignore rules.
-Checkout currently rejects submodules and file/directory path collisions, and
-it does not apply executable permission bits to newly written files.
+untracked paths. Ignored files do not appear in status, but checkout preflight
+still protects ignored untracked destination files. On Unix, checkout applies
+regular/executable permissions using the system `chmod` command; Windows does
+not expose Git executable bits through this API. Checkout rejects submodules and
+file/directory path collisions.
 
 `status()` returns `GitStatus` entries with separate staged and unstaged
 `GitStatusChange` values for added, modified, deleted, renamed, type-changed,
 untracked, or conflicted paths. Staged rename detection matches identical object
-IDs and modes. Ignore rules and filesystem metadata shortcuts are not applied, so
-status reads and hashes working-tree file contents.
+IDs and modes. Ignore rules are applied, but filesystem metadata shortcuts are
+not, so status reads and hashes working-tree file contents.
 
 ## Direct refs
 

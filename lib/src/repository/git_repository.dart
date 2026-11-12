@@ -88,10 +88,18 @@ class GitRepository {
       for (final entry in index.entries)
         if (entry.stage == 0) entry.path: entry,
     };
-    final stagedEntries = <String, GitIndexEntry>{};
-    final fileModeEnabled = await _fileModeEnabled();
+    final trackedPaths = <String>{
+      ...index.entries.map((entry) => entry.path),
+      ...(await _allHeadIndexEntries()).map((entry) => entry.path),
+    };
     final absolutePath = _absoluteWorktreePath(relativePath);
     final type = FileSystemEntity.typeSync(absolutePath, followLinks: false);
+    final ignoreRules = await _loadIgnoreRules(
+      relativePath: relativePath,
+      includeTargetDirectory: type == FileSystemEntityType.directory,
+    );
+    final stagedEntries = <String, GitIndexEntry>{};
+    final fileModeEnabled = await _fileModeEnabled();
     if (type == FileSystemEntityType.directory) {
       await _collectStagedFiles(
         absolutePath,
@@ -99,16 +107,21 @@ class GitRepository {
         existingEntries,
         stagedEntries,
         fileModeEnabled,
+        ignoreRules,
+        trackedPaths,
       );
     } else if (type == FileSystemEntityType.file ||
         type == FileSystemEntityType.link) {
-      stagedEntries[relativePath] = await _stageFile(
-        absolutePath,
-        relativePath,
-        type,
-        existingEntries[relativePath],
-        fileModeEnabled,
-      );
+      if (!_isIgnored(relativePath, false, ignoreRules) ||
+          trackedPaths.contains(relativePath)) {
+        stagedEntries[relativePath] = await _stageFile(
+          absolutePath,
+          relativePath,
+          type,
+          existingEntries[relativePath],
+          fileModeEnabled,
+        );
+      }
     } else if (type != FileSystemEntityType.notFound) {
       throw UnsupportedGitFormatException(
         'Cannot stage $path: unsupported filesystem entry type.',
@@ -124,8 +137,8 @@ class GitRepository {
 
   /// Compares HEAD, the index, and the worktree without modifying the repo.
   ///
-  /// Reports staged and unstaged changes separately. Untracked files are
-  /// included; ignore rules are not evaluated.
+  /// Reports staged and unstaged changes separately, omitting ignored
+  /// untracked files.
   Future<GitStatus> status() async {
     await _requireWorktree();
     final index = await readIndex();
@@ -141,6 +154,8 @@ class GitRepository {
         conflictedPaths.add(entry.path);
       }
     }
+    final trackedPaths = <String>{...headEntries.keys, ...indexedEntries.keys};
+    final ignoreRules = await _loadIgnoreRules();
     final fileModeEnabled = await _fileModeEnabled();
     final worktreeEntries = <String, _WorkingTreeEntry>{};
     await _collectWorktreeEntries(
@@ -149,6 +164,8 @@ class GitRepository {
       indexedEntries,
       worktreeEntries,
       fileModeEnabled,
+      ignoreRules,
+      trackedPaths,
     );
 
     final paths = <String>{
@@ -625,7 +642,9 @@ class GitRepository {
     }
 
     final index = await readIndex();
-    _preflightCheckout(checkoutFiles);
+    _preflightCheckout(checkoutFiles, {
+      for (final entry in index.entries) entry.path,
+    });
     await beforeInstall?.call();
     for (final current in index.entries.where((entry) => entry.stage == 0)) {
       if (checkoutFiles.containsKey(current.path)) continue;
@@ -653,6 +672,7 @@ class GitRepository {
         await Link(path).create(file.linkTarget!);
       } else {
         await File(path).writeAsBytes(file.blob.content, flush: true);
+        await _setCheckoutFileMode(path, file.entry.mode);
       }
     }
     await writeIndex(
@@ -663,7 +683,10 @@ class GitRepository {
     );
   }
 
-  void _preflightCheckout(Map<String, _CheckoutFile> checkoutFiles) {
+  void _preflightCheckout(
+    Map<String, _CheckoutFile> checkoutFiles,
+    Set<String> trackedPaths,
+  ) {
     for (final path in checkoutFiles.keys) {
       final components = path.split('/');
       var parent = '';
@@ -685,7 +708,9 @@ class GitRepository {
       if (pathType == FileSystemEntityType.directory ||
           (pathType != FileSystemEntityType.notFound &&
               pathType != FileSystemEntityType.file &&
-              pathType != FileSystemEntityType.link)) {
+              pathType != FileSystemEntityType.link) ||
+          (pathType != FileSystemEntityType.notFound &&
+              !trackedPaths.contains(path))) {
         throw GitWorktreeConflictException([path]);
       }
     }
@@ -720,6 +745,8 @@ class GitRepository {
     Map<String, GitIndexEntry> indexedEntries,
     Map<String, _WorkingTreeEntry> worktreeEntries,
     bool fileModeEnabled,
+    List<_IgnoreRule> ignoreRules,
+    Set<String> trackedPaths,
   ) async {
     await for (final entity in Directory(
       absoluteDirectory,
@@ -737,23 +764,28 @@ class GitRepository {
           indexedEntries,
           worktreeEntries,
           fileModeEnabled,
+          [...ignoreRules, ..._readIgnoreRules(path)],
+          trackedPaths,
         );
       } else if (type == FileSystemEntityType.file ||
           type == FileSystemEntityType.link) {
-        final isLink = type == FileSystemEntityType.link;
-        final content = isLink
-            ? utf8.encode(await Link(entity.path).target())
-            : await File(entity.path).readAsBytes();
-        final stat = isLink ? null : File(entity.path).statSync();
-        worktreeEntries[path] = _WorkingTreeEntry(
-          objectId: GitBlob(content).id,
-          mode: _modeForFile(
-            isLink: isLink,
-            stat: stat,
-            existing: indexedEntries[path],
-            fileModeEnabled: fileModeEnabled,
-          ),
-        );
+        if (!_isIgnored(path, false, ignoreRules) ||
+            trackedPaths.contains(path)) {
+          final isLink = type == FileSystemEntityType.link;
+          final content = isLink
+              ? utf8.encode(await Link(entity.path).target())
+              : await File(entity.path).readAsBytes();
+          final stat = isLink ? null : File(entity.path).statSync();
+          worktreeEntries[path] = _WorkingTreeEntry(
+            objectId: GitBlob(content).id,
+            mode: _modeForFile(
+              isLink: isLink,
+              stat: stat,
+              existing: indexedEntries[path],
+              fileModeEnabled: fileModeEnabled,
+            ),
+          );
+        }
       } else if (type != FileSystemEntityType.notFound) {
         throw UnsupportedGitFormatException(
           'Cannot inspect $path: unsupported filesystem entry type.',
@@ -944,6 +976,8 @@ class GitRepository {
     Map<String, GitIndexEntry> existingEntries,
     Map<String, GitIndexEntry> stagedEntries,
     bool fileModeEnabled,
+    List<_IgnoreRule> ignoreRules,
+    Set<String> trackedPaths,
   ) async {
     if (existingEntries[relativeDirectory]?.mode == GitFileMode.gitlink) {
       throw UnsupportedGitFormatException(
@@ -964,16 +998,21 @@ class GitRepository {
           existingEntries,
           stagedEntries,
           fileModeEnabled,
+          [...ignoreRules, ..._readIgnoreRules(relativePath)],
+          trackedPaths,
         );
       } else if (type == FileSystemEntityType.file ||
           type == FileSystemEntityType.link) {
-        stagedEntries[relativePath] = await _stageFile(
-          entity.path,
-          relativePath,
-          type,
-          existingEntries[relativePath],
-          fileModeEnabled,
-        );
+        if (!_isIgnored(relativePath, false, ignoreRules) ||
+            trackedPaths.contains(relativePath)) {
+          stagedEntries[relativePath] = await _stageFile(
+            entity.path,
+            relativePath,
+            type,
+            existingEntries[relativePath],
+            fileModeEnabled,
+          );
+        }
       } else if (type != FileSystemEntityType.notFound) {
         throw UnsupportedGitFormatException(
           'Cannot stage $relativePath: unsupported filesystem entry type.',
@@ -1012,6 +1051,130 @@ class GitRepository {
       mtimeSeconds: _epochSeconds(modified),
       mtimeNanoseconds: _epochNanoseconds(modified),
       size: stat?.size ?? content.length,
+    );
+  }
+
+  Future<List<_IgnoreRule>> _loadIgnoreRules({
+    String relativePath = '',
+    bool includeTargetDirectory = false,
+  }) async {
+    final rules = <_IgnoreRule>[];
+    final gitDirectory = await _gitDirectoryPath();
+    if (gitDirectory != null) {
+      rules.addAll(
+        _readIgnoreFile(
+          '$gitDirectory${Platform.pathSeparator}info'
+              '${Platform.pathSeparator}exclude',
+          '',
+        ),
+      );
+    }
+
+    rules.addAll(_readIgnoreRules(''));
+    if (relativePath.isEmpty) return rules;
+
+    final components = relativePath.split('/');
+    final directoryCount = includeTargetDirectory
+        ? components.length
+        : components.length - 1;
+    for (var index = 1; index <= directoryCount; index++) {
+      final path = components.take(index).join('/');
+      if (path.isNotEmpty) rules.addAll(_readIgnoreRules(path));
+    }
+    return rules;
+  }
+
+  Future<String?> _gitDirectoryPath() async {
+    final marker = '${directory.path}${Platform.pathSeparator}.git';
+    if (Directory(marker).existsSync()) return Directory(marker).path;
+    final markerFile = File(marker);
+    if (!markerFile.existsSync()) return null;
+    final contents = await markerFile.readAsString();
+    final match = RegExp(
+      r'^gitdir:\s*(.+?)\s*$',
+      multiLine: true,
+    ).firstMatch(contents);
+    if (match == null) return null;
+    final gitDirectoryPath = match.group(1)!;
+    final isAbsolute = Platform.isWindows
+        ? RegExp(r'^[A-Za-z]:[\\/]').hasMatch(gitDirectoryPath) ||
+              gitDirectoryPath.startsWith(r'\\\\')
+        : gitDirectoryPath.startsWith('/');
+    return isAbsolute
+        ? gitDirectoryPath
+        : Directory(directory.path).uri.resolve(gitDirectoryPath).toFilePath();
+  }
+
+  List<_IgnoreRule> _readIgnoreRules(String relativeDirectory) {
+    final path = relativeDirectory.isEmpty
+        ? '${directory.path}${Platform.pathSeparator}.gitignore'
+        : '${_absoluteWorktreePath(relativeDirectory)}'
+              '${Platform.pathSeparator}.gitignore';
+    return _readIgnoreFile(path, relativeDirectory);
+  }
+
+  List<_IgnoreRule> _readIgnoreFile(String path, String baseDirectory) {
+    final file = File(path);
+    if (!file.existsSync()) return [];
+    final lines = file.readAsLinesSync();
+    final rules = <_IgnoreRule>[];
+    for (var index = 0; index < lines.length; index++) {
+      final rule = _IgnoreRule.parse(lines[index], baseDirectory);
+      if (rule != null) rules.add(rule);
+    }
+    return rules;
+  }
+
+  bool _isIgnored(String path, bool isDirectory, List<_IgnoreRule> rules) {
+    final components = path.split('/');
+    var ignored = false;
+    for (var index = 0; index < components.length; index++) {
+      final candidate = components.take(index + 1).join('/');
+      final candidateIsDirectory = index < components.length - 1 || isDirectory;
+      ignored = false;
+      for (final rule in rules) {
+        if (rule.matches(candidate, candidateIsDirectory)) {
+          ignored = !rule.negated;
+        }
+      }
+      if (ignored) return true;
+    }
+    return false;
+  }
+
+  Future<void> _setCheckoutFileMode(String path, GitFileMode mode) async {
+    if (Platform.isWindows) return;
+    final arguments = <String>[
+      if (mode == GitFileMode.executableFile) '755' else '644',
+      path,
+    ];
+    ProcessResult result;
+    try {
+      result = await Process.run('chmod', arguments);
+    } on ProcessException {
+      result = await _runChmodFromStandardLocation(arguments, path);
+    }
+    if (result.exitCode != 0) {
+      throw UnsupportedGitFormatException(
+        'Could not set checkout permissions for $path: ${result.stderr}',
+      );
+    }
+  }
+
+  Future<ProcessResult> _runChmodFromStandardLocation(
+    List<String> arguments,
+    String path,
+  ) async {
+    for (final executable in ['/bin/chmod', '/usr/bin/chmod']) {
+      if (!File(executable).existsSync()) continue;
+      try {
+        return await Process.run(executable, arguments);
+      } on ProcessException {
+        continue;
+      }
+    }
+    throw UnsupportedGitFormatException(
+      'Could not find chmod to set checkout permissions for $path.',
     );
   }
 
@@ -1157,4 +1320,106 @@ class _CheckoutFile {
   final GitBlob blob;
   final GitIndexEntry entry;
   final String? linkTarget;
+}
+
+class _IgnoreRule {
+  const new({
+    required this.baseDirectory,
+    required this.negated,
+    required this.directoryOnly,
+    required this.anchored,
+    required this.hasSlash,
+    required this.pattern,
+  });
+
+  final String baseDirectory;
+  final bool negated;
+  final bool directoryOnly;
+  final bool anchored;
+  final bool hasSlash;
+  final RegExp pattern;
+
+  static _IgnoreRule? parse(String line, String baseDirectory) {
+    var value = line.trimRight();
+    if (value.isEmpty || (value.startsWith('#') && !value.startsWith(r'\#'))) {
+      return null;
+    }
+
+    var negated = false;
+    if (value.startsWith(r'\!')) {
+      value = value.substring(1);
+    } else if (value.startsWith('!')) {
+      negated = true;
+      value = value.substring(1);
+    }
+    if (value.isEmpty) return null;
+
+    final directoryOnly = value.endsWith('/') && !value.endsWith(r'\/');
+    if (directoryOnly) value = value.substring(0, value.length - 1);
+    final anchored = value.startsWith('/');
+    if (anchored) value = value.substring(1);
+    if (value.isEmpty) return null;
+
+    final hasSlash = value.contains('/');
+    return _IgnoreRule(
+      baseDirectory: baseDirectory,
+      negated: negated,
+      directoryOnly: directoryOnly,
+      anchored: anchored,
+      hasSlash: hasSlash,
+      pattern: RegExp('^${_globToRegExp(value)}\$'),
+    );
+  }
+
+  bool matches(String path, bool isDirectory) {
+    if (directoryOnly && !isDirectory) return false;
+    final relativePath = baseDirectory.isEmpty
+        ? path
+        : path.startsWith('$baseDirectory/')
+        ? path.substring(baseDirectory.length + 1)
+        : '';
+    if (relativePath.isEmpty) return false;
+    if (anchored || hasSlash) return pattern.hasMatch(relativePath);
+    return relativePath.split('/').any(pattern.hasMatch);
+  }
+
+  static String _globToRegExp(String glob) {
+    final result = StringBuffer();
+    for (var index = 0; index < glob.length; index++) {
+      final character = glob[index];
+      if (character == r'\' && index + 1 < glob.length) {
+        result.write(RegExp.escape(glob[++index]));
+      } else if (character == '*') {
+        final doubleStar = index + 1 < glob.length && glob[index + 1] == '*';
+        if (doubleStar) {
+          index++;
+          final followedBySlash =
+              index + 1 < glob.length && glob[index + 1] == '/';
+          if (followedBySlash) {
+            index++;
+            result.write('(?:.*/)?');
+          } else {
+            result.write('.*');
+          }
+        } else {
+          result.write('[^/]*');
+        }
+      } else if (character == '?') {
+        result.write('[^/]');
+      } else if (character == '[') {
+        final end = glob.indexOf(']', index + 1);
+        if (end < 0) {
+          result.write(r'\[');
+        } else {
+          var contents = glob.substring(index + 1, end);
+          if (contents.startsWith('!')) contents = '^${contents.substring(1)}';
+          result.write('[$contents]');
+          index = end;
+        }
+      } else {
+        result.write(RegExp.escape(character));
+      }
+    }
+    return result.toString();
+  }
 }

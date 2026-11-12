@@ -283,6 +283,183 @@ void main() {
     ]);
   });
 
+  test('ignore rules filter status and directory staging', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    await File('${temporaryDirectory.path}/.gitignore')
+        .writeAsString('*.log\n/cache/\n!keep.log\n');
+    await Directory('${temporaryDirectory.path}/.git/info').create();
+    await File('${temporaryDirectory.path}/.git/info/exclude')
+        .writeAsString('private.bin\n');
+    await File('${temporaryDirectory.path}/ignored.log')
+        .writeAsString('ignored');
+    await File('${temporaryDirectory.path}/keep.log').writeAsString('keep');
+    await File('${temporaryDirectory.path}/private.bin')
+        .writeAsString('private');
+    await File('${temporaryDirectory.path}/cache/data.txt')
+        .create(recursive: true)
+        .then((file) => file.writeAsString('cached'));
+    await File('${temporaryDirectory.path}/nested/.gitignore')
+        .create(recursive: true)
+        .then((file) => file.writeAsString('*.tmp\n!keep.tmp\n'));
+    await File('${temporaryDirectory.path}/nested/skip.tmp')
+        .writeAsString('skip');
+    await File('${temporaryDirectory.path}/nested/keep.tmp')
+        .writeAsString('keep');
+
+    final statusPaths = (await repository.status()).entries
+        .map((entry) => entry.path)
+        .toSet();
+    expect(statusPaths, contains('keep.log'));
+    expect(statusPaths, contains('nested/keep.tmp'));
+    expect(statusPaths, isNot(contains('ignored.log')));
+    expect(statusPaths, isNot(contains('private.bin')));
+    expect(statusPaths, isNot(contains('cache/data.txt')));
+    expect(statusPaths, isNot(contains('nested/skip.tmp')));
+
+    await repository.stage('ignored.log');
+    expect((await repository.readIndex()).entries, isEmpty);
+    await repository.stage('nested');
+    final stagedPaths = (await repository.readIndex()).entries
+        .map((entry) => entry.path)
+        .toSet();
+    expect(stagedPaths, contains('nested/.gitignore'));
+    expect(stagedPaths, contains('nested/keep.tmp'));
+    expect(stagedPaths, isNot(contains('nested/skip.tmp')));
+  });
+
+  test(
+    'ignore patterns support anchoring, globstar, and character classes',
+    () async {
+      final repository = await GitRepository.init(temporaryDirectory);
+      await File('${temporaryDirectory.path}/.gitignore')
+          .writeAsString('/root-only.txt\n**/deep?.[ch]\ndata[0-9].txt\n');
+      await File('${temporaryDirectory.path}/root-only.txt').writeAsString('x');
+      await File('${temporaryDirectory.path}/nested/root-only.txt')
+          .create(recursive: true)
+          .then((file) => file.writeAsString('visible'));
+      await File('${temporaryDirectory.path}/src/deep1.c')
+          .create(recursive: true)
+          .then((file) => file.writeAsString('ignored'));
+      await File('${temporaryDirectory.path}/src/nested/deep2.h')
+          .create(recursive: true)
+          .then((file) => file.writeAsString('ignored'));
+      await File('${temporaryDirectory.path}/data7.txt')
+          .writeAsString('ignored');
+
+      final paths = (await repository.status()).entries
+          .map((entry) => entry.path)
+          .toSet();
+      expect(paths, contains('nested/root-only.txt'));
+      expect(paths, isNot(contains('root-only.txt')));
+      expect(paths, isNot(contains('src/deep1.c')));
+      expect(paths, isNot(contains('src/nested/deep2.h')));
+      expect(paths, isNot(contains('data7.txt')));
+    },
+  );
+
+  test('tracked files remain visible and stageable when ignored', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final file = File('${temporaryDirectory.path}/tracked.txt');
+    await file.writeAsString('first');
+    await repository.stage('tracked.txt');
+    await File('${temporaryDirectory.path}/.gitignore')
+        .writeAsString('tracked.txt\n');
+
+    var status = await repository.status();
+    expect(status.entries.map((entry) => entry.path), contains('tracked.txt'));
+    await file.writeAsString('updated');
+    status = await repository.status();
+    expect(
+      status.entries
+          .singleWhere((entry) => entry.path == 'tracked.txt')
+          .unstaged,
+      GitStatusChange.modified,
+    );
+    await repository.stage('tracked.txt');
+    final entry = (await repository.readIndex()).entries.single;
+    expect((await repository.requireBlob(entry.objectId)).text, 'updated');
+  });
+
+  test('rejects ignored untracked checkout collisions', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final blobId = await repository.writeObject(GitBlob.text('from commit'));
+    final treeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'target.txt',
+            mode: GitFileMode.regularFile,
+            objectId: blobId,
+          ),
+        ],
+      ),
+    );
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final commitId = await repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'checkout target\n',
+      ),
+    );
+    await File('${temporaryDirectory.path}/.gitignore')
+        .writeAsString('.gitignore\ntarget.txt\n');
+    final target = File('${temporaryDirectory.path}/target.txt');
+    await target.writeAsString('keep me');
+    expect((await repository.status()).isClean, isTrue);
+
+    await expectLater(
+      repository.checkout(commitId),
+      throwsA(isA<GitWorktreeConflictException>()),
+    );
+    expect(await target.readAsString(), 'keep me');
+  });
+
+  test('checkout preserves executable file modes on Unix', () async {
+    if (Platform.isWindows) return;
+    final permissionProbe = File('${temporaryDirectory.path}/chmod-probe');
+    await permissionProbe.writeAsString('probe');
+    if (!await _tryChmod(['+x', permissionProbe.path])) return;
+    await permissionProbe.delete();
+    final repository = await GitRepository.init(temporaryDirectory);
+    final blobId = await repository.writeObject(GitBlob.text('#!/bin/sh\n'));
+    final treeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'run.sh',
+            mode: GitFileMode.executableFile,
+            objectId: blobId,
+          ),
+        ],
+      ),
+    );
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final commitId = await repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'executable checkout\n',
+      ),
+    );
+
+    await repository.checkout(commitId);
+    final stat = File('${temporaryDirectory.path}/run.sh').statSync();
+    expect(stat.mode & 0x49, isNot(0));
+  });
+
   test('native staging writes an index readable by Git', () async {
     final repository = await GitRepository.init(
       temporaryDirectory,
@@ -345,7 +522,17 @@ void main() {
     'rejects unsafe paths, symlink parents, and bare repositories',
     () async {
       final repository = await GitRepository.init(temporaryDirectory);
-      await expectLater(repository.stage('../outside'), throwsArgumentError);
+      for (final path in [
+        '../outside',
+        '/absolute',
+        'folder/../outside',
+        'folder/./file',
+        'folder//file',
+        '.git/config',
+        '',
+      ]) {
+        await expectLater(repository.stage(path), throwsArgumentError);
+      }
 
       final outside = Directory('${temporaryDirectory.path}_outside');
       await outside.create();

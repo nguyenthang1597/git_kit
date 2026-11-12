@@ -52,8 +52,8 @@ tests in this repository; it does not imply full Git compatibility.
 - [x] Compare the index, working tree, and HEAD to report status.
 - [x] Add checkout/reset operations with safeguards against overwriting user
       changes.
-- [ ] Handle symlinks, executable bits, ignored files, and path normalization.
-- [ ] Add tests for clean/modified/added/deleted/renamed files and platform
+- [x] Handle symlinks, executable bits, ignored files, and path normalization.
+- [x] Add tests for clean/modified/added/deleted/renamed files and platform
       differences.
 
 ## P2 — Diffs and higher-level operations
