@@ -28,8 +28,8 @@ tests in this repository; it does not imply full Git compatibility.
       objects, repeated writes, and concurrent writes.
 - [x] Make native-backend tests portable when Git is not installed by explicitly
       skipping Git-dependent coverage with a reported reason.
-- [ ] Verify backend behavior against repositories created by common Git
-      versions and configurations.
+- [x] Verify interoperability with the locally installed Git using generated
+      worktree and bare repositories, commits/tags, and quoted/subsection config.
 
 ## P1 — Refs and commit workflow
 
@@ -90,5 +90,6 @@ tests in this repository; it does not imply full Git compatibility.
 - [ ] Add platform support documentation and test supported operating systems.
 - [ ] Review async I/O, cancellation, subprocess timeouts, and resource cleanup.
 - [ ] Add CI for formatting, analysis, tests, and native-backend tests.
+- [ ] Run native interoperability fixtures across supported Git versions.
 - [ ] Review package metadata, changelog, versioning, and pub.dev readiness.
 - [ ] Document security considerations for untrusted repositories and paths.

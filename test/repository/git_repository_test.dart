@@ -119,6 +119,75 @@ void main() {
     expect(await repository.getConfig('missing.key'), isNull);
   }, skip: nativeGitSkip);
 
+  test('reads a repository and configuration created by native Git', () async {
+    final nativeRepositoryDirectory = Directory(
+      '${temporaryDirectory.path}/native_repo',
+    );
+    await nativeRepositoryDirectory.create();
+    final initResult = await Process.run('git', [
+      'init',
+      '--quiet',
+      nativeRepositoryDirectory.path,
+    ]);
+    expect(initResult.exitCode, 0, reason: '${initResult.stderr}');
+
+    Future<String> runGit(List<String> arguments) async {
+      final result = await Process.run('git', [
+        '-C',
+        nativeRepositoryDirectory.path,
+        ...arguments,
+      ]);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      return (result.stdout as String).trim();
+    }
+
+    await runGit(['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    await runGit(['config', 'user.name', 'Git "Fixture"']);
+    await runGit(['config', 'user.email', 'git@example.test']);
+    await runGit([
+      'config',
+      'remote.origin.url',
+      'https://example.test/native-fixture',
+    ]);
+    await File('${nativeRepositoryDirectory.path}/README.md')
+        .writeAsString('Created by native Git\n');
+    await runGit(['add', 'README.md']);
+    await runGit(['commit', '--quiet', '-m', 'fixture commit']);
+    await runGit(['tag', '-a', 'v1.0.0', '-m', 'fixture tag']);
+
+    final commitId = GitObjectId.parse(await runGit(['rev-parse', 'HEAD']));
+    final treeId = GitObjectId.parse(
+      await runGit(['rev-parse', 'HEAD^{tree}']),
+    );
+    final blobId = GitObjectId.parse(
+      await runGit(['rev-parse', 'HEAD:README.md']),
+    );
+    final tagId = GitObjectId.parse(
+      await runGit(['rev-parse', 'refs/tags/v1.0.0']),
+    );
+    final repository = await GitRepository.open(nativeRepositoryDirectory);
+
+    final blob = await repository.requireTypedObject(blobId);
+    final tree = await repository.requireTypedObject(treeId);
+    final commit = await repository.requireTypedObject(commitId);
+    final tag = await repository.requireTypedObject(tagId);
+    expect(blob, isA<GitBlob>());
+    expect((blob as GitBlob).text, 'Created by native Git\n');
+    expect(tree, isA<GitTree>());
+    expect(commit, isA<GitCommit>());
+    expect(tag, isA<GitTag>());
+    expect((commit as GitCommit).treeId, treeId);
+    expect((tag as GitTag).objectId, commitId);
+    expect(await repository.getConfig('user.name'), 'Git "Fixture"');
+    expect(
+      await repository.getConfig('remote.origin.url'),
+      'https://example.test/native-fixture',
+    );
+
+    await repository.setConfig('user.name', 'Updated "by Dart"');
+    expect(await runGit(['config', '--get', 'user.name']), 'Updated "by Dart"');
+  }, skip: nativeGitSkip);
+
   test('throws typed errors for repository and object failures', () async {
     await expectLater(
       GitRepository.open(Directory('${temporaryDirectory.path}/missing')),
@@ -302,6 +371,35 @@ void main() {
         (await repository.readObject(dartBlob.id))?.content,
         dartBlob.content,
       );
+
+      final bareDirectory = Directory(
+        '${temporaryDirectory.path}/native_bare_repo',
+      );
+      final bareInit = await Process.run('git', [
+        'init',
+        '--bare',
+        '--quiet',
+        bareDirectory.path,
+      ]);
+      expect(bareInit.exitCode, 0, reason: '${bareInit.stderr}');
+      final bareBlobFile = File('${temporaryDirectory.path}/bare_blob.txt');
+      await bareBlobFile.writeAsString('created in a bare repository');
+      final bareObject = await Process.run('git', [
+        '--git-dir',
+        bareDirectory.path,
+        'hash-object',
+        '-w',
+        bareBlobFile.path,
+      ]);
+      expect(bareObject.exitCode, 0, reason: '${bareObject.stderr}');
+      final bareObjectId = GitObjectId.parse(
+        (bareObject.stdout as String).trim(),
+      );
+      final openedBareRepository = await GitRepository.open(bareDirectory);
+      final bareBlob = await openedBareRepository.requireTypedObject(
+        bareObjectId,
+      );
+      expect((bareBlob as GitBlob).text, 'created in a bare repository');
     },
     skip: nativeGitSkip,
   );

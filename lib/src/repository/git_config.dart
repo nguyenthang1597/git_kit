@@ -208,15 +208,25 @@ class DartGitConfigDocument {
       return decoded.toString();
     }
 
+    final decoded = StringBuffer();
     for (var index = 0; index < trimmed.length; index++) {
       final character = trimmed[index];
+      if (character == r'\' && index + 1 < trimmed.length) {
+        final next = trimmed[index + 1];
+        if (next == '"' || next == r'\') {
+          decoded.write(next);
+          index++;
+          continue;
+        }
+      }
       if ((character == '#' || character == ';') &&
           index > 0 &&
           _isWhitespace(trimmed[index - 1])) {
-        return trimmed.substring(0, index).trimRight();
+        break;
       }
+      decoded.write(character);
     }
-    return trimmed.trimRight();
+    return decoded.toString().trimRight();
   }
 
   static String _sectionHeader(GitConfigKey key) {
