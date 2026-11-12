@@ -37,6 +37,18 @@ final class GitObjectFormatException extends GitException {
   final GitObjectId? objectId;
 }
 
+/// Raised when a Git index is malformed or cannot be represented.
+final class GitIndexFormatException extends GitException {
+  const new(super.message);
+}
+
+/// Raised when another writer holds the repository index lock.
+final class GitIndexLockException extends GitException {
+  const new(this.path, super.message);
+
+  final String path;
+}
+
 /// Raised when a reference name is invalid or its loose data is malformed.
 final class GitReferenceFormatException extends GitException {
   const new(this.reference, super.message);

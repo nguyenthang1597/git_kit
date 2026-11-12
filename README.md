@@ -78,11 +78,22 @@ the first parent, and `limit` caps the number of returned commits.
 
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
-`GitObjectFormatException`, `GitReferenceConflictException`,
+`GitObjectFormatException`, `GitIndexFormatException`,
+`GitIndexLockException`, `GitReferenceConflictException`,
 `GitReferenceFormatException`, `GitReferenceNotFoundException`,
 `UnsupportedGitFormatException`, and `GitProcessException` to handle common
 failures. `readObject` returns `null` for an absent object; `requireObject`
 throws `GitObjectNotFoundException` instead.
+
+## Index
+
+`readIndex()` reads the index file, returning an empty `GitIndex` when it is
+absent; `writeIndex(index)` atomically replaces it using `index.lock`. The codec
+supports SHA-1 index versions 2, 3, and 4, including staged entries and cached
+stat fields. Unknown optional extensions (uppercase signatures) are preserved;
+unknown required extensions (lowercase signatures), split indexes, and paths
+that are not valid UTF-8 are not supported. These APIs read and write index data
+only; staging and working-tree operations are not implemented yet.
 
 ## Direct refs
 

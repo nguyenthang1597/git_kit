@@ -46,7 +46,7 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P1 — Index and working tree
 
-- [ ] Read and write the Git index format, including version and extension
+- [x] Read and write the Git index format, including version and extension
       handling.
 - [ ] Add staging/unstaging operations and file mode handling.
 - [ ] Compare the index, working tree, and HEAD to report status.

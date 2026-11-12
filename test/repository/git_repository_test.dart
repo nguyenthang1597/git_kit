@@ -88,6 +88,125 @@ void main() {
     },
   );
 
+  test('reads and atomically writes the pure-Dart repository index', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    expect((await repository.readIndex()).entries, isEmpty);
+
+    final blobId = await repository.writeObject(GitBlob.text('indexed file'));
+    final index = GitIndex(
+      entries: [
+        GitIndexEntry(
+          path: 'src/file.txt',
+          mode: GitFileMode.regularFile,
+          objectId: blobId,
+          size: 12,
+        ),
+      ],
+    );
+    await repository.writeIndex(index);
+    final readBack = await repository.readIndex();
+    expect(readBack.entries.single.path, 'src/file.txt');
+    expect(readBack.entries.single.objectId, blobId);
+    expect(readBack.entries.single.size, 12);
+
+    final indexLock = File('${temporaryDirectory.path}/.git/index.lock');
+    await indexLock.create();
+    await expectLater(
+      repository.writeIndex(index),
+      throwsA(isA<GitIndexLockException>()),
+    );
+    await indexLock.delete();
+  });
+
+  test('native Git reads and writes v4 repository indexes', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    final firstBlobId = await repository.writeObject(
+      GitBlob.text('first indexed file'),
+    );
+    final secondBlobId = await repository.writeObject(
+      GitBlob.text('second indexed file'),
+    );
+    final commonPath = List.filled(140, 'x').join();
+    await repository.writeIndex(
+      GitIndex(
+        version: 4,
+        entries: [
+          GitIndexEntry(
+            path: 'src/first.txt',
+            mode: GitFileMode.regularFile,
+            objectId: firstBlobId,
+          ),
+          GitIndexEntry(
+            path: 'src/second.txt',
+            mode: GitFileMode.regularFile,
+            objectId: secondBlobId,
+          ),
+          GitIndexEntry(
+            path: '$commonPath/first.txt',
+            mode: GitFileMode.regularFile,
+            objectId: firstBlobId,
+          ),
+          GitIndexEntry(
+            path: '$commonPath/second.txt',
+            mode: GitFileMode.regularFile,
+            objectId: secondBlobId,
+          ),
+        ],
+      ),
+    );
+    final listing = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'ls-files',
+      '--stage',
+    ]);
+    expect(listing.exitCode, 0, reason: '${listing.stderr}');
+    expect(listing.stdout, contains('src/first.txt'));
+    expect(listing.stdout, contains('src/second.txt'));
+    expect(listing.stdout, contains('$commonPath/first.txt'));
+    expect(listing.stdout, contains('$commonPath/second.txt'));
+
+    final setVersion = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'update-index',
+      '--index-version',
+      '4',
+    ]);
+    expect(setVersion.exitCode, 0, reason: '${setVersion.stderr}');
+    final writeTree = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'write-tree',
+    ]);
+    expect(writeTree.exitCode, 0, reason: '${writeTree.stderr}');
+    final gitWrittenIndex = await repository.readIndex();
+    expect(gitWrittenIndex.version, 4);
+    expect(gitWrittenIndex.entries.map((entry) => entry.path), [
+      'src/first.txt',
+      'src/second.txt',
+      '$commonPath/first.txt',
+      '$commonPath/second.txt',
+    ]);
+    expect(
+      gitWrittenIndex.extensions.map((extension) => extension.signature),
+      contains('TREE'),
+    );
+    await repository.writeIndex(gitWrittenIndex);
+    final reread = await repository.readIndex();
+    expect(reread.encode(), gitWrittenIndex.encode());
+    final rewrittenListing = await Process.run('git', [
+      '-C',
+      temporaryDirectory.path,
+      'ls-files',
+      '--stage',
+    ]);
+    expect(rewrittenListing.exitCode, 0, reason: '${rewrittenListing.stderr}');
+  }, skip: nativeGitSkip);
+
   test('reads and updates local config in the pure-Dart backend', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     expect(await repository.getConfig('core.repositoryformatversion'), '0');

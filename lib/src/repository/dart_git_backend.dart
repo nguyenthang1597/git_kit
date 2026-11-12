@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
@@ -112,6 +113,26 @@ class DartGitBackend implements GitBackend {
     final objectDirectory = await _objectStoreDirectory(gitDirectory);
     return File('${gitDirectory.path}/HEAD').existsSync() &&
         objectDirectory.existsSync();
+  }
+
+  Future<File> _indexFile() async {
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory == null) {
+      throw GitRepositoryNotFoundException(directory.path);
+    }
+    return File('${gitDirectory.path}${Platform.pathSeparator}index');
+  }
+
+  @override
+  Future<GitIndex> readIndex() async {
+    final file = await _indexFile();
+    if (!file.existsSync()) return GitIndex();
+    return GitIndex.decode(await file.readAsBytes());
+  }
+
+  @override
+  Future<void> writeIndex(GitIndex index) async {
+    await writeGitIndexFile(await _indexFile(), index);
   }
 
   @override

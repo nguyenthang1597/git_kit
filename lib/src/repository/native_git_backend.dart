@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
@@ -17,6 +18,27 @@ class NativeGitBackend implements GitBackend {
   new({required this.directory});
 
   final Directory directory;
+
+  Future<File> _indexFile() async {
+    final result = await _runGit(['rev-parse', '--git-path', 'index']);
+    final path = (result.stdout as String).trim();
+    final resolvedPath = _isAbsolutePath(path)
+        ? path
+        : '${directory.path}${Platform.pathSeparator}$path';
+    return File(resolvedPath);
+  }
+
+  @override
+  Future<GitIndex> readIndex() async {
+    final file = await _indexFile();
+    if (!file.existsSync()) return GitIndex();
+    return GitIndex.decode(await file.readAsBytes());
+  }
+
+  @override
+  Future<void> writeIndex(GitIndex index) async {
+    await writeGitIndexFile(await _indexFile(), index);
+  }
 
   @override
   Future<void> initialize() async {
@@ -449,6 +471,12 @@ class NativeGitBackend implements GitBackend {
     }
     return result;
   }
+
+  static bool _isAbsolutePath(String path) =>
+      path.startsWith(Platform.pathSeparator) ||
+      (Platform.isWindows &&
+          (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
+              path.startsWith(r'\\\\')));
 
   static Uint8List _bytes(Object? value) =>
       Uint8List.fromList(value! as List<int>);

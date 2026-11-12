@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_head.dart';
@@ -26,6 +27,12 @@ abstract interface class GitBackend {
 
   /// Returns whether the configured directory contains a Git repository.
   Future<bool> get isRepository;
+
+  /// Reads the repository index, returning an empty index if it is absent.
+  Future<GitIndex> readIndex();
+
+  /// Atomically writes [index] to the repository index file.
+  Future<void> writeIndex(GitIndex index);
 
   /// Reads an object, or returns `null` when the object does not exist.
   Future<GitStoredObject?> readObject(GitObjectId id);

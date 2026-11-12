@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dart_git/src/core/git_file_mode.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/core/git_signature.dart';
+import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/blob.dart';
 import 'package:dart_git/src/objects/commit.dart';
 import 'package:dart_git/src/objects/git_object.dart';
@@ -61,6 +62,12 @@ class GitRepository {
   }
 
   final GitBackend backend;
+
+  /// Reads the repository's index, returning an empty index if it is absent.
+  Future<GitIndex> readIndex() => backend.readIndex();
+
+  /// Atomically writes [index] to the repository's index file.
+  Future<void> writeIndex(GitIndex index) => backend.writeIndex(index);
 
   /// Reads an object by ID, or returns `null` if it is absent.
   Future<GitStoredObject?> readObject(GitObjectId id) => backend.readObject(id);
