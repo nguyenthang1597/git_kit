@@ -55,8 +55,12 @@ Both backends can open standard worktrees with a `.git` directory or a `.git`
 file pointing to the Git directory, including linked worktrees that use a
 `commondir` file. Bare repositories can be opened when the supplied directory is
 the bare repository root. `GitRepository.init` currently creates a non-bare
-worktree repository. `GIT_DIR` environment overrides and alternate object
-stores are not handled by the pure-Dart backend.
+worktree repository. The pure-Dart backend honors `GIT_OBJECT_DIRECTORY` as
+its primary object store and follows `objects/info/alternates` files, including
+relative paths (resolved against the containing object directory). A
+`DartGitBackend` can also receive an explicit `objectDirectory`; writes always
+remain in the primary store. `GIT_DIR` and `GIT_ALTERNATE_OBJECT_DIRECTORIES`
+environment overrides are not handled by the pure-Dart backend.
 
 Both backends also expose `getConfig(key)` and `setConfig(key, value)` for local
 repository configuration. The pure-Dart backend preserves unrelated config

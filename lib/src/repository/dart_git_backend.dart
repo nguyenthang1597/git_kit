@@ -16,9 +16,13 @@ import 'package:dart_git/src/repository/git_reference.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
 class DartGitBackend implements GitBackend {
-  new({required this.directory});
+  new({required this.directory, this.objectDirectory});
 
   final Directory directory;
+
+  /// Optional primary object directory override, taking precedence over
+  /// `GIT_OBJECT_DIRECTORY` and the repository's configured object directory.
+  final Directory? objectDirectory;
 
   Directory get _worktreeGitDirectory => Directory('${directory.path}/.git');
 
@@ -39,7 +43,7 @@ class DartGitBackend implements GitBackend {
     }
 
     final headFile = File('${directory.path}/HEAD');
-    final objectsDirectory = Directory('${directory.path}/objects');
+    final objectsDirectory = await _objectStoreDirectory(directory);
     if (headFile.existsSync() && objectsDirectory.existsSync()) {
       return directory;
     }
@@ -67,6 +71,16 @@ class DartGitBackend implements GitBackend {
   }
 
   Future<Directory> _objectStoreDirectory(Directory gitDirectory) async {
+    final configuredPath =
+        objectDirectory?.path ?? Platform.environment['GIT_OBJECT_DIRECTORY'];
+    if (configuredPath != null && configuredPath.isNotEmpty) {
+      final resolvedPath = _isAbsolutePath(configuredPath)
+          ? configuredPath
+          : '${directory.absolute.path}${Platform.pathSeparator}'
+                '$configuredPath';
+      return Directory(resolvedPath).absolute;
+    }
+
     final commonDirectory = await _commonGitDirectory(gitDirectory);
     return Directory('${commonDirectory.path}/objects');
   }
@@ -84,7 +98,7 @@ class DartGitBackend implements GitBackend {
   Future<void> initialize() async {
     if (await isRepository) return;
     await _worktreeGitDirectory.create(recursive: true);
-    await Directory('${_worktreeGitDirectory.path}/objects')
+    await (await _objectStoreDirectory(_worktreeGitDirectory))
         .create(recursive: true);
     await Directory('${_worktreeGitDirectory.path}/refs/heads')
         .create(recursive: true);
@@ -427,6 +441,8 @@ class DartGitBackend implements GitBackend {
       id,
       await _objectsDirectory(),
       excludedPackPaths: const {},
+      visitedObjectDirectories: <String>{},
+      activeDeltaBaseIds: {id},
     );
   }
 
@@ -434,6 +450,40 @@ class DartGitBackend implements GitBackend {
     GitObjectId id,
     Directory objectsDirectory, {
     required Set<String> excludedPackPaths,
+    required Set<String> visitedObjectDirectories,
+    required Set<GitObjectId> activeDeltaBaseIds,
+    bool isDeltaBase = false,
+  }) async {
+    final objectDirectoryIdentity = await _objectDirectoryIdentity(
+      objectsDirectory,
+    );
+    if (!visitedObjectDirectories.add(objectDirectoryIdentity)) return null;
+    if (isDeltaBase && !activeDeltaBaseIds.add(id)) {
+      throw GitObjectFormatException(
+        'Packed object delta chain contains a cycle at $id.',
+        objectId: id,
+      );
+    }
+
+    try {
+      return await _readObjectInDirectory(
+        id,
+        objectsDirectory,
+        excludedPackPaths: excludedPackPaths,
+        visitedObjectDirectories: visitedObjectDirectories,
+        activeDeltaBaseIds: activeDeltaBaseIds,
+      );
+    } finally {
+      if (isDeltaBase) activeDeltaBaseIds.remove(id);
+    }
+  }
+
+  Future<GitStoredObject?> _readObjectInDirectory(
+    GitObjectId id,
+    Directory objectsDirectory, {
+    required Set<String> excludedPackPaths,
+    required Set<String> visitedObjectDirectories,
+    required Set<GitObjectId> activeDeltaBaseIds,
   }) async {
     final looseFile = File(
       '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
@@ -498,14 +548,14 @@ class DartGitBackend implements GitBackend {
     }
 
     final packDirectory = Directory('${objectsDirectory.path}/pack');
-    if (!packDirectory.existsSync()) return null;
-    final indexFiles =
-        packDirectory
-            .listSync(followLinks: false)
-            .whereType<File>()
-            .where((file) => file.path.endsWith('.idx'))
-            .toList()
-          ..sort((left, right) => left.path.compareTo(right.path));
+    final indexFiles = packDirectory.existsSync()
+        ? (packDirectory
+              .listSync(followLinks: false)
+              .whereType<File>()
+              .where((file) => file.path.endsWith('.idx'))
+              .toList()
+            ..sort((left, right) => left.path.compareTo(right.path)))
+        : <File>[];
 
     for (final indexFile in indexFiles) {
       final packFile = File(
@@ -527,10 +577,73 @@ class DartGitBackend implements GitBackend {
           baseId,
           objectsDirectory,
           excludedPackPaths: nestedExcluded,
+          visitedObjectDirectories: <String>{},
+          activeDeltaBaseIds: activeDeltaBaseIds,
+          isDeltaBase: true,
         ),
       );
     }
+
+    for (final alternate in await _alternateObjectDirectories(
+      objectsDirectory,
+    )) {
+      final object = await _readObject(
+        id,
+        alternate,
+        excludedPackPaths: excludedPackPaths,
+        visitedObjectDirectories: visitedObjectDirectories,
+        activeDeltaBaseIds: activeDeltaBaseIds,
+      );
+      if (object != null) return object;
+    }
     return null;
+  }
+
+  Future<List<Directory>> _alternateObjectDirectories(
+    Directory objectsDirectory,
+  ) async {
+    final alternatesFile = File('${objectsDirectory.path}/info/alternates');
+    if (!alternatesFile.existsSync()) return [];
+
+    late final List<String> paths;
+    try {
+      paths = await alternatesFile.readAsLines();
+    } on Object catch (error) {
+      throw GitObjectFormatException(
+        'Unable to read alternate object database list.',
+        cause: error,
+      );
+    }
+
+    final alternates = <Directory>[];
+    for (var path in paths) {
+      if (path.endsWith('\r')) path = path.substring(0, path.length - 1);
+      if (path.isEmpty) continue;
+      if (path.contains('\x00')) {
+        throw const GitObjectFormatException(
+          'Alternate object directory path contains a NUL byte.',
+        );
+      }
+      final resolvedPath = _isAbsolutePath(path)
+          ? path
+          : '${objectsDirectory.path}${Platform.pathSeparator}$path';
+      final alternate = Directory(resolvedPath).absolute;
+      if (!alternate.existsSync()) {
+        throw GitObjectFormatException(
+          'Alternate object directory does not exist: ${alternate.path}.',
+        );
+      }
+      alternates.add(alternate);
+    }
+    return alternates;
+  }
+
+  Future<String> _objectDirectoryIdentity(Directory objectsDirectory) async {
+    try {
+      return await objectsDirectory.resolveSymbolicLinks();
+    } on FileSystemException {
+      return objectsDirectory.absolute.path;
+    }
   }
 
   @override

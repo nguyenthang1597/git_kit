@@ -33,6 +33,68 @@ void main() {
     expect(await GitRepository.open(temporaryDirectory), isNotNull);
   });
 
+  test('pure-Dart backend reads relative alternate object databases', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final alternateRepository = await GitRepository.init(
+      Directory('${temporaryDirectory.path}/alternate'),
+    );
+    final blob = GitBlob.text('from alternate storage\n');
+    final blobId = await alternateRepository.writeObject(blob);
+
+    final primaryObjects = Directory('${temporaryDirectory.path}/.git/objects');
+    final primaryAlternates = File('${primaryObjects.path}/info/alternates');
+    await primaryAlternates.parent.create(recursive: true);
+    await primaryAlternates.writeAsString('../../alternate/.git/objects\n');
+    final alternateObjects = Directory(
+      '${temporaryDirectory.path}/alternate/.git/objects',
+    );
+    final alternateAlternates = File(
+      '${alternateObjects.path}/info/alternates',
+    );
+    await alternateAlternates.parent.create(recursive: true);
+    await alternateAlternates.writeAsString('../../../.git/objects\n');
+
+    expect((await repository.requireBlob(blobId)).text, blob.text);
+    final missingId = GitBlob.text('not present in either object store').id;
+    expect(await repository.readObject(missingId), isNull);
+
+    final primaryBlob = GitBlob.text('written to primary storage\n');
+    final primaryBlobId = await repository.writeObject(primaryBlob);
+    expect(
+      File(
+        '${primaryObjects.path}/${primaryBlobId.hex.substring(0, 2)}/'
+        '${primaryBlobId.hex.substring(2)}',
+      ).existsSync(),
+      isTrue,
+    );
+  });
+
+  test(
+    'pure-Dart backend honors a primary object-directory override',
+    () async {
+      final objectDirectory = Directory(
+        '${temporaryDirectory.path}/custom-objects',
+      );
+      final backend = DartGitBackend(
+        directory: temporaryDirectory,
+        objectDirectory: objectDirectory,
+      );
+      await backend.initialize();
+      final blob = GitBlob.text('custom object directory\n');
+      final id = await backend.writeObject(blob);
+
+      expect(await backend.isRepository, isTrue);
+      expect(
+        File(
+          '${objectDirectory.path}/${id.hex.substring(0, 2)}/'
+          '${id.hex.substring(2)}',
+        ).existsSync(),
+        isTrue,
+      );
+      expect((await backend.readObject(id))?.content, blob.content);
+    },
+  );
+
   test('pure-Dart backend reads packed objects and resolves deltas', () async {
     final initialized = await Process.run('git', [
       'init',

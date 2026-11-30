@@ -70,7 +70,8 @@ tests in this repository; it does not imply full Git compatibility.
       backend, including OFS_DELTA and REF_DELTA resolution.
 - [x] Delegate pack writing/repacking and garbage collection to native Git;
       the pure-Dart backend reports these operations as unsupported.
-- [ ] Support alternate object databases and Git object directories.
+- [x] Support `GIT_OBJECT_DIRECTORY`, explicit pure-Dart object-directory
+      overrides, and recursive `objects/info/alternates` lookup.
 - [ ] Add large-object streaming APIs to avoid loading all content into memory.
 - [ ] Add SHA-256 repository support throughout IDs, object serialization,
       native command handling, and repository format detection.
