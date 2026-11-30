@@ -32,19 +32,43 @@ class NativeGitBackend implements GitBackend {
   @override
   Future<GitIndex> readIndex() async {
     final file = await _indexFile();
-    if (!file.existsSync()) return GitIndex();
-    return GitIndex.decode(await file.readAsBytes());
+    final algorithm = await hashAlgorithm;
+    if (!file.existsSync()) return GitIndex(hashAlgorithm: algorithm);
+    return GitIndex.decode(await file.readAsBytes(), algorithm: algorithm);
   }
 
   @override
   Future<void> writeIndex(GitIndex index) async {
+    final algorithm = await hashAlgorithm;
+    if (index.hashAlgorithm != algorithm) {
+      throw UnsupportedGitFormatException(
+        'Index uses ${index.hashAlgorithm.gitName}, but repository uses '
+        '${algorithm.gitName}.',
+      );
+    }
     await writeGitIndexFile(await _indexFile(), index);
   }
 
   @override
-  Future<void> initialize() async {
+  Future<void> initialize({
+    GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+  }) async {
     await directory.create(recursive: true);
-    await _runGit(['init', '--quiet']);
+    await _runGit([
+      'init',
+      '--quiet',
+      if (hashAlgorithm == GitHashAlgorithm.sha256) '--object-format=sha256',
+    ]);
+  }
+
+  @override
+  Future<GitHashAlgorithm> get hashAlgorithm async {
+    final result = await _runGit(['rev-parse', '--show-object-format']);
+    try {
+      return GitHashAlgorithm.parse((result.stdout as String).trim());
+    } on FormatException catch (error) {
+      throw UnsupportedGitFormatException(error.message);
+    }
   }
 
   @override
@@ -114,6 +138,7 @@ class NativeGitBackend implements GitBackend {
       prefix,
     ]);
     final refs = <GitNamedRef>[];
+    final algorithm = await hashAlgorithm;
     for (final line in (result.stdout as String).split('\n')) {
       if (line.isEmpty) continue;
       final fields = line.split('\x00');
@@ -125,7 +150,10 @@ class NativeGitBackend implements GitBackend {
       }
       try {
         refs.add(
-          GitNamedRef(name: fields[0], id: GitObjectId.parse(fields[1])),
+          GitNamedRef(
+            name: fields[0],
+            id: GitObjectId.parse(fields[1], algorithm: algorithm),
+          ),
         );
       } on FormatException catch (error) {
         throw GitReferenceFormatException(
@@ -181,7 +209,7 @@ class NativeGitBackend implements GitBackend {
       );
     }
     try {
-      return GitObjectId.parse(output);
+      return GitObjectId.parse(output, algorithm: await hashAlgorithm);
     } on FormatException catch (error) {
       throw GitReferenceFormatException(
         name,
@@ -193,8 +221,9 @@ class NativeGitBackend implements GitBackend {
   @override
   Future<void> createRef(String name, GitObjectId id) async {
     GitReferenceName.validate(name);
-    requireSha1RefId(id);
-    final zeroId = List<String>.filled(40, '0').join();
+    final algorithm = await hashAlgorithm;
+    requireRefIdAlgorithm(id, algorithm);
+    final zeroId = List<String>.filled(algorithm.digestLength * 2, '0').join();
     await _runGit(['update-ref', '--no-deref', name, id.hex, zeroId]);
   }
 
@@ -205,8 +234,9 @@ class NativeGitBackend implements GitBackend {
     GitObjectId? expectedOld,
   }) async {
     GitReferenceName.validate(name);
-    requireSha1RefId(id);
-    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final algorithm = await hashAlgorithm;
+    requireRefIdAlgorithm(id, algorithm);
+    if (expectedOld != null) requireRefIdAlgorithm(expectedOld, algorithm);
     final current = await readRef(name);
     if (current == null) throw GitReferenceNotFoundException(name);
     if (expectedOld != null && current != expectedOld) {
@@ -229,7 +259,9 @@ class NativeGitBackend implements GitBackend {
   @override
   Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) async {
     GitReferenceName.validate(name);
-    if (expectedOld != null) requireSha1RefId(expectedOld);
+    if (expectedOld != null) {
+      requireRefIdAlgorithm(expectedOld, await hashAlgorithm);
+    }
     final current = await readRef(name);
     if (current == null) return false;
     if (expectedOld != null && current != expectedOld) {
@@ -296,7 +328,10 @@ class NativeGitBackend implements GitBackend {
       );
     }
     try {
-      return GitObjectId.parse((result.stdout as String).trim());
+      return GitObjectId.parse(
+        (result.stdout as String).trim(),
+        algorithm: await hashAlgorithm,
+      );
     } on FormatException catch (error) {
       throw GitReferenceFormatException(
         name,
@@ -330,7 +365,7 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Future<void> setHeadDetached(GitObjectId id) async {
-    requireSha1RefId(id);
+    requireRefIdAlgorithm(id, await hashAlgorithm);
     if (await readObject(id) == null) throw GitObjectNotFoundException(id);
     await _runGit(['update-ref', '--no-deref', 'HEAD', id.hex]);
   }
@@ -342,7 +377,7 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Future<GitStoredObject?> readObject(GitObjectId id) async {
-    _requireSha1(id);
+    _requireAlgorithm(id, await hashAlgorithm);
     final result = await _runGit(
       ['cat-file', '--batch'],
       input: ascii.encode('${id.hex}\n'),
@@ -397,7 +432,7 @@ class NativeGitBackend implements GitBackend {
       ...ascii.encode('${type.name} $size\x00'),
       ...content,
     ];
-    if (GitObjectId.hash(serialized) != id) {
+    if (GitObjectId.hash(serialized, algorithm: id.algorithm) != id) {
       throw GitObjectFormatException(
         'Object hash does not match $id.',
         objectId: id,
@@ -408,7 +443,7 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Stream<List<int>> readBlobStream(GitObjectId id) async* {
-    _requireSha1(id);
+    _requireAlgorithm(id, await hashAlgorithm);
     const argumentsPrefix = ['cat-file', 'blob'];
     final arguments = [...argumentsPrefix, id.hex];
     late final Process process;
@@ -516,7 +551,7 @@ class NativeGitBackend implements GitBackend {
           stderr: stderr,
         );
       }
-      return GitObjectId.parse(output.trim());
+      return GitObjectId.parse(output.trim(), algorithm: await hashAlgorithm);
     } on Object catch (_) {
       if (!completed) {
         process.kill();
@@ -535,6 +570,8 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Future<GitObjectId> writeObject(GitObject object) async {
+    final algorithm = await hashAlgorithm;
+    object.validateHashAlgorithm(algorithm);
     final result = await _runGit([
       'hash-object',
       '-w',
@@ -545,8 +582,8 @@ class NativeGitBackend implements GitBackend {
     final output = result.stdout is String
         ? result.stdout as String
         : ascii.decode(_bytes(result.stdout));
-    final id = GitObjectId.parse(output.trim());
-    if (id != object.id) {
+    final id = GitObjectId.parse(output.trim(), algorithm: algorithm);
+    if (id != object.idFor(algorithm)) {
       throw GitObjectFormatException(
         'Git returned an unexpected object ID: $id',
         objectId: id,
@@ -629,10 +666,11 @@ class NativeGitBackend implements GitBackend {
         },
       );
 
-  static void _requireSha1(GitObjectId id) {
-    if (id.algorithm != GitHashAlgorithm.sha1) {
-      throw const UnsupportedGitFormatException(
-        'Only SHA-1 repositories are currently supported.',
+  static void _requireAlgorithm(GitObjectId id, GitHashAlgorithm algorithm) {
+    if (id.algorithm != algorithm) {
+      throw UnsupportedGitFormatException(
+        'Object ID uses ${id.algorithm.gitName}, but repository uses '
+        '${algorithm.gitName}.',
       );
     }
   }

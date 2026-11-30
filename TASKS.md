@@ -7,7 +7,7 @@ tests in this repository; it does not imply full Git compatibility.
 ## Current foundation
 
 - [x] Serialize Git blob, tree, commit, and annotated-tag objects.
-- [x] Initialize and open SHA-1 repositories.
+- [x] Initialize and open SHA-1 and SHA-256 repositories.
 - [x] Write and read loose objects through the pure-Dart backend.
 - [x] Write and read loose objects through the native `git` backend.
 - [x] Verify basic object interoperability between both backends.
@@ -66,15 +66,15 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P2 — Object database compatibility and performance
 
-- [x] Read SHA-1 packfiles (versions 2/3) and v2 index files in the pure-Dart
-      backend, including OFS_DELTA and REF_DELTA resolution.
+- [x] Read SHA-1 and SHA-256 packfiles (versions 2/3) and v2 index files in the
+      pure-Dart backend, including OFS_DELTA and REF_DELTA resolution.
 - [x] Delegate pack writing/repacking and garbage collection to native Git;
       the pure-Dart backend reports these operations as unsupported.
 - [x] Support `GIT_OBJECT_DIRECTORY`, explicit pure-Dart object-directory
       overrides, and recursive `objects/info/alternates` lookup.
 - [x] Add blob streaming APIs; pure-Dart reads stream loose objects and use a
       buffered fallback for packed objects.
-- [ ] Add SHA-256 repository support throughout IDs, object serialization,
+- [x] Add SHA-256 repository support throughout IDs, object serialization,
       native command handling, and repository format detection.
 - [ ] Benchmark object reads/writes and large repository traversal.
 

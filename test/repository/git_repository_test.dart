@@ -8,6 +8,7 @@ import 'package:test/test.dart';
 
 void main() {
   final nativeGitSkip = _nativeGitSkipReason();
+  final sha256GitSkip = _sha256GitSkipReason();
   late Directory temporaryDirectory;
 
   setUp(() async {
@@ -34,6 +35,277 @@ void main() {
     expect(stored?.content, blob.content);
     expect(await GitRepository.open(temporaryDirectory), isNotNull);
   });
+
+  test('pure-Dart backend supports SHA-256 repositories end to end', () async {
+    const algorithm = GitHashAlgorithm.sha256;
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      hashAlgorithm: algorithm,
+    );
+    expect(await repository.hashAlgorithm, algorithm);
+
+    final blob = GitBlob.text('SHA-256 repository content\n');
+    final blobId = await repository.writeObject(blob);
+    expect(blobId.algorithm, algorithm);
+    expect(blobId, blob.idFor(algorithm));
+    expect((await repository.requireBlob(blobId)).content, blob.content);
+
+    final tree = GitTree(
+      entries: [
+        GitTreeEntry(
+          name: 'file.txt',
+          mode: GitFileMode.regularFile,
+          objectId: blobId,
+        ),
+      ],
+    );
+    final treeId = await repository.writeObject(tree);
+    final signature = GitSignature(
+      name: 'SHA-256 Test',
+      email: 'sha256@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    final commitId = await repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: 'SHA-256 commit\n',
+      ),
+      updateRef: 'refs/heads/main',
+    );
+    expect(commitId.algorithm, algorithm);
+    expect(await repository.resolveRef('HEAD'), commitId);
+
+    final tagId = await repository.createTag(
+      'v1',
+      commitId,
+      tagger: signature,
+      message: 'SHA-256 release\n',
+    );
+    final parsedBlob = await repository.requireTypedObject(blobId) as GitBlob;
+    final parsedTree = await repository.requireTypedObject(treeId) as GitTree;
+    final parsedCommit =
+        await repository.requireTypedObject(commitId) as GitCommit;
+    final parsedTag = await repository.requireTypedObject(tagId) as GitTag;
+    expect(parsedBlob.content, blob.content);
+    expect(parsedTree.entries.single.objectId, blobId);
+    expect(parsedCommit.treeId, treeId);
+    expect(parsedCommit.treeId.algorithm, algorithm);
+    expect(parsedTag.objectId, commitId);
+    expect(parsedTag.objectId.algorithm, algorithm);
+    expect(await repository.readRef('refs/heads/main'), commitId);
+    expect((await repository.listTags()).single.id, tagId);
+
+    final index = GitIndex(
+      hashAlgorithm: algorithm,
+      entries: [
+        GitIndexEntry(
+          path: 'file.txt',
+          mode: GitFileMode.regularFile,
+          objectId: blobId,
+          size: blob.content.length,
+        ),
+      ],
+    );
+    await repository.writeIndex(index);
+
+    final reopened = await GitRepository.open(temporaryDirectory);
+    expect(await reopened.hashAlgorithm, algorithm);
+    final indexRoundTrip = await reopened.readIndex();
+    expect(indexRoundTrip.hashAlgorithm, algorithm);
+    expect(indexRoundTrip.entries.single.objectId, blobId);
+    expect(indexRoundTrip.encode(), index.encode());
+    expect((await reopened.requireCommit(commitId)).treeId, treeId);
+    expect(await reopened.resolveRef('refs/tags/v1'), tagId);
+  });
+
+  test(
+    'native Git SHA-256 packs interoperate with the pure-Dart backend',
+    () async {
+      const algorithm = GitHashAlgorithm.sha256;
+      final nativeRepository = await GitRepository.init(
+        temporaryDirectory,
+        backend: GitBackendType.native,
+        hashAlgorithm: algorithm,
+      );
+      expect(await nativeRepository.hashAlgorithm, algorithm);
+
+      final blob = GitBlob.text('packed SHA-256 object\n');
+      final blobId = await nativeRepository.writeObject(blob);
+      expect(blobId, blob.idFor(algorithm));
+      final treeId = await nativeRepository.writeObject(
+        GitTree(
+          entries: [
+            GitTreeEntry(
+              name: 'packed.txt',
+              mode: GitFileMode.regularFile,
+              objectId: blobId,
+            ),
+          ],
+        ),
+      );
+      final signature = GitSignature(
+        name: 'SHA-256 Native Test',
+        email: 'sha256-native@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      final commitId = await nativeRepository.createCommit(
+        GitCommit(
+          treeId: treeId,
+          author: signature,
+          committer: signature,
+          message: 'packed SHA-256 commit\n',
+        ),
+        updateRef: 'refs/heads/main',
+      );
+      var latestTreeId = treeId;
+      var latestCommitId = commitId;
+      final deltaBlobIds = <GitObjectId>[];
+      final deltaContents = <String>[];
+      final base = List<int>.generate(
+        60000,
+        (index) => (index * 31 + index ~/ 11) % 26 + 97,
+      );
+      for (var version = 0; version < 6; version++) {
+        final content = String.fromCharCodes(base).replaceRange(
+          version * 97,
+          version * 97 + 1,
+          String.fromCharCode(65 + version),
+        );
+        deltaContents.add(content);
+        final deltaBlobId = await nativeRepository.writeObject(
+          GitBlob.text(content),
+        );
+        deltaBlobIds.add(deltaBlobId);
+        latestTreeId = await nativeRepository.writeObject(
+          GitTree(
+            entries: [
+              GitTreeEntry(
+                name: 'delta.txt',
+                mode: GitFileMode.regularFile,
+                objectId: deltaBlobId,
+              ),
+            ],
+          ),
+        );
+        latestCommitId = await nativeRepository.createCommit(
+          GitCommit(
+            treeId: latestTreeId,
+            parentIds: [latestCommitId],
+            author: signature,
+            committer: signature,
+            message: 'SHA-256 delta version $version\n',
+          ),
+          updateRef: 'refs/heads/main',
+          expectedOld: latestCommitId,
+        );
+      }
+      final tagId = await nativeRepository.createTag(
+        'packed-v1',
+        latestCommitId,
+        tagger: signature,
+        message: 'packed SHA-256 tag\n',
+      );
+      await nativeRepository.writeIndex(
+        GitIndex(
+          hashAlgorithm: algorithm,
+          entries: [
+            GitIndexEntry(
+              path: 'packed.txt',
+              mode: GitFileMode.regularFile,
+              objectId: blobId,
+              size: blob.content.length,
+            ),
+          ],
+        ),
+      );
+      final nativeIndex = await Process.run('git', [
+        '-C',
+        temporaryDirectory.path,
+        'ls-files',
+        '--stage',
+      ]);
+      expect(nativeIndex.exitCode, 0, reason: '${nativeIndex.stderr}');
+      expect(nativeIndex.stdout, contains('${blobId.hex} 0\tpacked.txt'));
+      await nativeRepository.repack();
+      final packIndex =
+          Directory('${temporaryDirectory.path}/.git/objects/pack')
+              .listSync()
+              .whereType<File>()
+              .singleWhere((file) => file.path.endsWith('.idx'));
+      final verification = await Process.run('git', [
+        '-C',
+        temporaryDirectory.path,
+        'verify-pack',
+        '-v',
+        packIndex.path,
+      ]);
+      expect(verification.exitCode, 0, reason: '${verification.stderr}');
+      final hasDelta = (verification.stdout as String).split('\n').any((line) {
+        final fields = line.split(' ');
+        return fields.length >= 7 &&
+            RegExp(r'^[0-9a-f]{64}$').hasMatch(fields[0]);
+      });
+      expect(
+        hasDelta,
+        isTrue,
+        reason: 'Git did not create a SHA-256 pack delta in the fixture.',
+      );
+
+      final dartRepository = await GitRepository.open(temporaryDirectory);
+      expect(await dartRepository.hashAlgorithm, algorithm);
+      expect((await dartRepository.requireBlob(blobId)).content, blob.content);
+      expect(
+        (await dartRepository.requireTree(treeId)).entries.single.objectId,
+        blobId,
+      );
+      expect((await dartRepository.requireCommit(commitId)).treeId, treeId);
+      expect(
+        (await dartRepository.requireTree(latestTreeId))
+            .entries
+            .single
+            .objectId,
+        deltaBlobIds.last,
+      );
+      expect(
+        (await dartRepository.requireCommit(latestCommitId)).treeId,
+        latestTreeId,
+      );
+      for (var index = 0; index < deltaBlobIds.length; index++) {
+        expect(
+          (await dartRepository.requireBlob(deltaBlobIds[index])).text,
+          deltaContents[index],
+        );
+      }
+      final parsedTag =
+          await dartRepository.requireTypedObject(tagId) as GitTag;
+      expect(parsedTag.objectId, latestCommitId);
+      expect(
+        (await dartRepository.readIndex()).entries.single.objectId,
+        blobId,
+      );
+      expect(await dartRepository.resolveRef('refs/tags/packed-v1'), tagId);
+
+      final dartWrittenBlob = GitBlob.text('written by pure Dart\n');
+      final dartWrittenBlobId = await dartRepository.writeObject(
+        dartWrittenBlob,
+      );
+      expect(dartWrittenBlobId, dartWrittenBlob.idFor(algorithm));
+      final nativeRead = await Process.run('git', [
+        '-C',
+        temporaryDirectory.path,
+        'cat-file',
+        'blob',
+        dartWrittenBlobId.hex,
+      ]);
+      expect(nativeRead.exitCode, 0, reason: '${nativeRead.stderr}');
+      expect(nativeRead.stdout, dartWrittenBlob.text);
+    },
+    skip: sha256GitSkip,
+  );
 
   test('pure-Dart backend streams loose blob reads and writes', () async {
     final repository = await GitRepository.init(temporaryDirectory);
@@ -2372,6 +2644,35 @@ String? _nativeGitSkipReason() {
         '${result.exitCode}.';
   } on ProcessException catch (error) {
     return 'Native Git tests skipped: ${error.message}';
+  }
+}
+
+String? _sha256GitSkipReason() {
+  final nativeSkip = _nativeGitSkipReason();
+  if (nativeSkip != null) return nativeSkip;
+
+  final probeDirectory = Directory.systemTemp.createTempSync(
+    'dart_git_sha256_probe_',
+  );
+  try {
+    final result = Process.runSync('git', [
+      'init',
+      '--quiet',
+      '--object-format=sha256',
+      probeDirectory.path,
+    ]);
+    if (result.exitCode == 0) return null;
+    final error = (result.stderr as String).trim();
+    final reason = error.isEmpty
+        ? 'Git does not support SHA-256 repositories.'
+        : error;
+    return 'Native Git SHA-256 tests skipped: $reason';
+  } on ProcessException catch (error) {
+    return 'Native Git SHA-256 tests skipped: ${error.message}';
+  } finally {
+    if (probeDirectory.existsSync()) {
+      probeDirectory.deleteSync(recursive: true);
+    }
   }
 }
 

@@ -14,10 +14,6 @@ class GitTag extends GitObject {
     required this.tagger,
     required this.message,
   }) {
-    if (objectId.algorithm != GitHashAlgorithm.sha1) {
-      throw ArgumentError('SHA-1 repository required for now');
-    }
-
     if (name.isEmpty || name.contains('\n') || name.contains('\r')) {
       throw ArgumentError.value(name, 'name');
     }
@@ -32,6 +28,9 @@ class GitTag extends GitObject {
   final GitObjectId objectId;
   final GitObjectType objectType;
   final GitSignature tagger;
+
+  @override
+  Iterable<GitObjectId> get referencedObjectIds => [objectId];
 
   @override
   Uint8List encode() {

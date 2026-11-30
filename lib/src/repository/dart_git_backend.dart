@@ -6,8 +6,10 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/index/git_index.dart';
+
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
+
 import 'package:dart_git/src/objects/git_pack.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
@@ -97,8 +99,19 @@ class DartGitBackend implements GitBackend {
   }
 
   @override
-  Future<void> initialize() async {
-    if (await isRepository) return;
+  Future<void> initialize({
+    GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+  }) async {
+    if (await isRepository) {
+      final existingAlgorithm = await this.hashAlgorithm;
+      if (existingAlgorithm != hashAlgorithm) {
+        throw UnsupportedGitFormatException(
+          'Repository uses ${existingAlgorithm.gitName}, not '
+          '${hashAlgorithm.gitName}.',
+        );
+      }
+      return;
+    }
     await _worktreeGitDirectory.create(recursive: true);
     await (await _objectStoreDirectory(_worktreeGitDirectory))
         .create(recursive: true);
@@ -112,14 +125,42 @@ class DartGitBackend implements GitBackend {
     }
     final configFile = File('${_worktreeGitDirectory.path}/config');
     if (!configFile.existsSync()) {
+      final repositoryFormatVersion = hashAlgorithm == GitHashAlgorithm.sha1
+          ? 0
+          : 1;
+      final extensionConfig = hashAlgorithm == GitHashAlgorithm.sha1
+          ? ''
+          : '[extensions]\n\tobjectFormat = sha256\n';
       await configFile.writeAsString(
         '[core]\n'
-        '\trepositoryformatversion = 0\n'
+        '\trepositoryformatversion = $repositoryFormatVersion\n'
         '\tfilemode = true\n'
         '\tbare = false\n'
-        '\tlogallrefupdates = true\n',
+        '\tlogallrefupdates = true\n'
+        '$extensionConfig',
         flush: true,
       );
+    } else {
+      final configuredAlgorithm = await this.hashAlgorithm;
+      if (configuredAlgorithm != hashAlgorithm) {
+        throw UnsupportedGitFormatException(
+          'Repository config uses ${configuredAlgorithm.gitName}, not '
+          '${hashAlgorithm.gitName}.',
+        );
+      }
+    }
+  }
+
+  @override
+  Future<GitHashAlgorithm> get hashAlgorithm async {
+    final objectFormat = await getConfig('extensions.objectFormat');
+    if (objectFormat == null || objectFormat.isEmpty) {
+      return GitHashAlgorithm.sha1;
+    }
+    try {
+      return GitHashAlgorithm.parse(objectFormat);
+    } on FormatException catch (error) {
+      throw UnsupportedGitFormatException(error.message);
     }
   }
 
@@ -143,12 +184,20 @@ class DartGitBackend implements GitBackend {
   @override
   Future<GitIndex> readIndex() async {
     final file = await _indexFile();
-    if (!file.existsSync()) return GitIndex();
-    return GitIndex.decode(await file.readAsBytes());
+    final algorithm = await hashAlgorithm;
+    if (!file.existsSync()) return GitIndex(hashAlgorithm: algorithm);
+    return GitIndex.decode(await file.readAsBytes(), algorithm: algorithm);
   }
 
   @override
   Future<void> writeIndex(GitIndex index) async {
+    final algorithm = await hashAlgorithm;
+    if (index.hashAlgorithm != algorithm) {
+      throw UnsupportedGitFormatException(
+        'Index uses ${index.hashAlgorithm.gitName}, but repository uses '
+        '${algorithm.gitName}.',
+      );
+    }
     await writeGitIndexFile(await _indexFile(), index);
   }
 
@@ -275,7 +324,7 @@ class DartGitBackend implements GitBackend {
 
   @override
   Future<void> setHeadDetached(GitObjectId id) async {
-    requireSha1RefId(id);
+    requireRefIdAlgorithm(id, await hashAlgorithm);
     if (await readObject(id) == null) throw GitObjectNotFoundException(id);
     final headFile = await _referenceFile('HEAD', allowHead: true);
     await withLooseReferenceLock<void>(
@@ -296,7 +345,10 @@ class DartGitBackend implements GitBackend {
     if (!referenceFile.existsSync()) return null;
     final content = await referenceFile.readAsString();
     if (!content.startsWith('ref:')) {
-      return (objectId: _parseLooseRef(name, content), symbolicTarget: null);
+      return (
+        objectId: _parseLooseRef(name, content, await hashAlgorithm),
+        symbolicTarget: null,
+      );
     }
     final match = RegExp(r'^ref: (.+)\n?$').firstMatch(content);
     if (match == null) {
@@ -315,7 +367,7 @@ class DartGitBackend implements GitBackend {
   @override
   Future<void> createRef(String name, GitObjectId id) async {
     GitReferenceName.validate(name);
-    requireSha1RefId(id);
+    requireRefIdAlgorithm(id, await hashAlgorithm);
     final referenceFile = await _referenceFile(name);
     await referenceFile.parent.create(recursive: true);
 
@@ -342,8 +394,9 @@ class DartGitBackend implements GitBackend {
     GitObjectId? expectedOld,
   }) async {
     GitReferenceName.validate(name);
-    requireSha1RefId(id);
-    if (expectedOld != null) requireSha1RefId(expectedOld);
+    final algorithm = await hashAlgorithm;
+    requireRefIdAlgorithm(id, algorithm);
+    if (expectedOld != null) requireRefIdAlgorithm(expectedOld, algorithm);
     final referenceFile = await _referenceFile(name);
     await referenceFile.parent.create(recursive: true);
 
@@ -357,6 +410,7 @@ class DartGitBackend implements GitBackend {
         final current = _parseLooseRef(
           name,
           await referenceFile.readAsString(),
+          algorithm,
         );
         if (expectedOld != null && current != expectedOld) {
           throw GitReferenceConflictException(
@@ -373,7 +427,9 @@ class DartGitBackend implements GitBackend {
   @override
   Future<bool> deleteRef(String name, {GitObjectId? expectedOld}) async {
     GitReferenceName.validate(name);
-    if (expectedOld != null) requireSha1RefId(expectedOld);
+    if (expectedOld != null) {
+      requireRefIdAlgorithm(expectedOld, await hashAlgorithm);
+    }
     final referenceFile = await _referenceFile(name);
     await referenceFile.parent.create(recursive: true);
 
@@ -385,6 +441,7 @@ class DartGitBackend implements GitBackend {
         final current = _parseLooseRef(
           name,
           await referenceFile.readAsString(),
+          await hashAlgorithm,
         );
         if (expectedOld != null && current != expectedOld) {
           throw GitReferenceConflictException(
@@ -418,27 +475,27 @@ class DartGitBackend implements GitBackend {
     );
   }
 
-  static GitObjectId _parseLooseRef(String name, String content) {
+  static GitObjectId _parseLooseRef(
+    String name,
+    String content,
+    GitHashAlgorithm algorithm,
+  ) {
     if (content.startsWith('ref:')) {
       throw UnsupportedGitFormatException(
         'Symbolic reference "$name" is not supported by this operation yet.',
       );
     }
-    if (RegExp(r'^[0-9a-f]{64}\n?$').hasMatch(content)) {
-      throw const UnsupportedGitFormatException(
-        'Only SHA-1 references are currently supported.',
-      );
-    }
-    final match = RegExp(r'^([0-9a-f]{40})\n?$').firstMatch(content);
+    final idLength = algorithm.digestLength * 2;
+    final match = RegExp('^([0-9a-f]{$idLength})\\n?\$').firstMatch(content);
     if (match == null) {
       throw GitReferenceFormatException(name, 'Malformed loose reference.');
     }
-    return GitObjectId.parse(match.group(1)!);
+    return GitObjectId.parse(match.group(1)!, algorithm: algorithm);
   }
 
   @override
   Future<GitStoredObject?> readObject(GitObjectId id) async {
-    _requireSha1(id);
+    _requireAlgorithm(id, await hashAlgorithm);
     return await _readObject(
       id,
       await _objectsDirectory(),
@@ -450,7 +507,7 @@ class DartGitBackend implements GitBackend {
 
   @override
   Stream<List<int>> readBlobStream(GitObjectId id) async* {
-    _requireSha1(id);
+    _requireAlgorithm(id, await hashAlgorithm);
     final objectsDirectory = await _objectsDirectory();
     final looseFile = await _findLooseObjectFile(
       id,
@@ -503,7 +560,7 @@ class DartGitBackend implements GitBackend {
 
   Stream<List<int>> _streamLooseBlob(File file, GitObjectId id) async* {
     final digestSink = _DigestSink();
-    final hashSink = sha1.startChunkedConversion(digestSink);
+    final hashSink = _hashFor(id.algorithm).startChunkedConversion(digestSink);
     var hashClosed = false;
     final headerBytes = <int>[];
     int? expectedSize;
@@ -607,6 +664,7 @@ class DartGitBackend implements GitBackend {
     if (size < 0) {
       throw ArgumentError.value(size, 'size', 'Must be nonnegative.');
     }
+    final algorithm = await hashAlgorithm;
     final objectsDirectory = await _objectsDirectory();
     await objectsDirectory.create(recursive: true);
 
@@ -617,7 +675,7 @@ class DartGitBackend implements GitBackend {
     final fileSink = temporary.openWrite();
     final compressedSink = ZLibEncoder().startChunkedConversion(fileSink);
     final digestSink = _DigestSink();
-    final hashSink = sha1.startChunkedConversion(digestSink);
+    final hashSink = _hashFor(algorithm).startChunkedConversion(digestSink);
     var compressedClosed = false;
     var hashClosed = false;
     var fileClosed = false;
@@ -655,7 +713,10 @@ class DartGitBackend implements GitBackend {
       fileClosed = true;
       await fileSink.done;
 
-      final id = GitObjectId.parse(digestSink.value.toString());
+      final id = GitObjectId.parse(
+        digestSink.value.toString(),
+        algorithm: algorithm,
+      );
       final target = File(
         '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
         '${id.hex.substring(2)}',
@@ -768,7 +829,7 @@ class DartGitBackend implements GitBackend {
           objectId: id,
         );
       }
-      if (GitObjectId.hash(serialized) != id) {
+      if (GitObjectId.hash(serialized, algorithm: id.algorithm) != id) {
         throw GitObjectFormatException(
           'Loose object hash does not match $id.',
           objectId: id,
@@ -793,7 +854,10 @@ class DartGitBackend implements GitBackend {
         '${indexFile.path.substring(0, indexFile.path.length - 4)}.pack',
       );
       if (excludedPackPaths.contains(packFile.path)) continue;
-      final packIndex = GitPackIndex.decode(await indexFile.readAsBytes());
+      final packIndex = GitPackIndex.decode(
+        await indexFile.readAsBytes(),
+        algorithm: id.algorithm,
+      );
       if (!packIndex.contains(id)) continue;
       if (!packFile.existsSync()) {
         throw GitObjectFormatException(
@@ -880,7 +944,9 @@ class DartGitBackend implements GitBackend {
   @override
   Future<GitObjectId> writeObject(GitObject object) async {
     final serialized = object.serialize();
-    final id = GitObjectId.hash(serialized);
+    final algorithm = await hashAlgorithm;
+    object.validateHashAlgorithm(algorithm);
+    final id = GitObjectId.hash(serialized, algorithm: algorithm);
     final objectsDirectory = await _objectsDirectory();
     final file = File(
       '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
@@ -924,13 +990,19 @@ class DartGitBackend implements GitBackend {
   static GitObjectType _parseType(String value) =>
       GitObjectType.values.firstWhere((type) => type.name == value);
 
-  static void _requireSha1(GitObjectId id) {
-    if (id.algorithm != GitHashAlgorithm.sha1) {
-      throw const UnsupportedGitFormatException(
-        'Only SHA-1 repositories are currently supported.',
+  static void _requireAlgorithm(GitObjectId id, GitHashAlgorithm algorithm) {
+    if (id.algorithm != algorithm) {
+      throw UnsupportedGitFormatException(
+        'Object ID uses ${id.algorithm.gitName}, but repository uses '
+        '${algorithm.gitName}.',
       );
     }
   }
+
+  static Hash _hashFor(GitHashAlgorithm algorithm) => switch (algorithm) {
+    GitHashAlgorithm.sha1 => sha1,
+    GitHashAlgorithm.sha256 => sha256,
+  };
 }
 
 final class _DigestSink implements Sink<Digest> {

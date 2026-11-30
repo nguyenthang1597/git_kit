@@ -24,7 +24,12 @@ class GitStoredObject {
 /// Storage operations implemented by the native and pure-Dart backends.
 abstract interface class GitBackend {
   /// Initializes the repository at the configured directory.
-  Future<void> initialize();
+  Future<void> initialize({
+    GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+  });
+
+  /// Returns the repository's configured object hash algorithm.
+  Future<GitHashAlgorithm> get hashAlgorithm;
 
   /// Returns whether the configured directory contains a Git repository.
   Future<bool> get isRepository;

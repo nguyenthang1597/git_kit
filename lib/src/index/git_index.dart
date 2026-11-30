@@ -14,6 +14,7 @@ import 'package:meta/meta.dart';
 class GitIndex {
   new({
     this.version = 2,
+    this.hashAlgorithm = GitHashAlgorithm.sha1,
     List<GitIndexEntry> entries = const [],
     List<GitIndexExtension> extensions = const [],
   }) : entries = List.unmodifiable(_sortedEntries(entries)),
@@ -23,19 +24,29 @@ class GitIndex {
         'Git index version $version is not supported.',
       );
     }
-    _validateEntries(this.entries, version);
+    _validateEntries(this.entries, version, hashAlgorithm);
     _validateExtensions(this.extensions);
   }
 
-  /// Decodes and validates a complete index file, including its SHA-1 trailer.
-  factory decode(List<int> contents) {
-    if (contents.length < 32) {
+  /// Decodes and validates a complete index file, including its hash trailer.
+  factory decode(
+    List<int> contents, {
+    GitHashAlgorithm algorithm = GitHashAlgorithm.sha1,
+  }) {
+    final hashLength = _hashByteLength(algorithm);
+    if (contents.length < 12 + hashLength) {
       throw const GitIndexFormatException('Git index is truncated.');
     }
     final bytes = Uint8List.fromList(contents);
-    final checksumOffset = bytes.length - 20;
-    final expectedChecksum = GitObjectId.hash(bytes.sublist(0, checksumOffset));
-    final actualChecksum = _idFromBytes(bytes.sublist(checksumOffset));
+    final checksumOffset = bytes.length - hashLength;
+    final expectedChecksum = GitObjectId.hash(
+      bytes.sublist(0, checksumOffset),
+      algorithm: algorithm,
+    );
+    final actualChecksum = _idFromBytes(
+      bytes.sublist(checksumOffset),
+      algorithm,
+    );
     if (actualChecksum != expectedChecksum) {
       throw const GitIndexFormatException('Git index checksum does not match.');
     }
@@ -69,7 +80,7 @@ class GitIndex {
       final uid = reader.readUint32();
       final gid = reader.readUint32();
       final size = reader.readUint32();
-      final objectId = _idFromBytes(reader.readBytes(20));
+      final objectId = _idFromBytes(reader.readBytes(hashLength), algorithm);
       final flags = reader.readUint16();
       final hasExtendedFlags = flags & 0x4000 != 0;
       if (hasExtendedFlags && version == 2) {
@@ -172,14 +183,20 @@ class GitIndex {
         GitIndexExtension(signature: signature, data: reader.readBytes(length)),
       );
     }
-    return GitIndex(version: version, entries: entries, extensions: extensions);
+    return GitIndex(
+      version: version,
+      hashAlgorithm: algorithm,
+      entries: entries,
+      extensions: extensions,
+    );
   }
 
   final List<GitIndexEntry> entries;
   final List<GitIndexExtension> extensions;
+  final GitHashAlgorithm hashAlgorithm;
   final int version;
 
-  /// Encodes the index and appends its SHA-1 checksum.
+  /// Encodes the index and appends its checksum.
   Uint8List encode() {
     final output = <int>[
       ...ascii.encode('DIRC'),
@@ -211,9 +228,9 @@ class GitIndex {
       ]) {
         output.addAll(_uint32Bytes(value));
       }
-      if (entry.objectId.algorithm != GitHashAlgorithm.sha1) {
-        throw const UnsupportedGitFormatException(
-          'Only SHA-1 index object IDs are supported.',
+      if (entry.objectId.algorithm != hashAlgorithm) {
+        throw UnsupportedGitFormatException(
+          'Index object IDs must use $hashAlgorithm.',
         );
       }
       output.addAll(entry.objectId.toBytes());
@@ -249,7 +266,7 @@ class GitIndex {
         ..addAll(_uint32Bytes(extension.data.length))
         ..addAll(extension.data);
     }
-    output.addAll(GitObjectId.hash(output).toBytes());
+    output.addAll(GitObjectId.hash(output, algorithm: hashAlgorithm).toBytes());
     return Uint8List.fromList(output);
   }
 
@@ -258,7 +275,11 @@ class GitIndex {
     return sorted;
   }
 
-  static void _validateEntries(List<GitIndexEntry> entries, int version) {
+  static void _validateEntries(
+    List<GitIndexEntry> entries,
+    int version,
+    GitHashAlgorithm hashAlgorithm,
+  ) {
     final seen = <String>{};
     for (final entry in entries) {
       _validatePath(entry.path);
@@ -269,9 +290,9 @@ class GitIndex {
           'Index entries cannot represent trees.',
         );
       }
-      if (entry.objectId.algorithm != GitHashAlgorithm.sha1) {
-        throw const UnsupportedGitFormatException(
-          'Only SHA-1 index object IDs are supported.',
+      if (entry.objectId.algorithm != hashAlgorithm) {
+        throw UnsupportedGitFormatException(
+          'Index object IDs must use $hashAlgorithm.',
         );
       }
       if (entry.stage < 0 || entry.stage > 3) {
@@ -414,14 +435,20 @@ class GitIndex {
     }
   }
 
-  static GitObjectId _idFromBytes(List<int> bytes) {
-    if (bytes.length != 20) {
-      throw const GitIndexFormatException('Invalid SHA-1 object ID length.');
+  static GitObjectId _idFromBytes(List<int> bytes, GitHashAlgorithm algorithm) {
+    if (bytes.length != _hashByteLength(algorithm)) {
+      throw GitIndexFormatException('Invalid $algorithm object ID length.');
     }
     return GitObjectId.parse(
       bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join(),
+      algorithm: algorithm,
     );
   }
+
+  static int _hashByteLength(GitHashAlgorithm algorithm) => switch (algorithm) {
+    GitHashAlgorithm.sha1 => 20,
+    GitHashAlgorithm.sha256 => 32,
+  };
 
   static bool _isMandatoryExtension(String signature) {
     final first = signature.codeUnitAt(0);

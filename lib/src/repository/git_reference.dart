@@ -61,11 +61,11 @@ Future<T> withLooseReferenceLock<T>({
   }
 }
 
-/// Checks that an ID can be written to a SHA-1 ref.
-void requireSha1RefId(GitObjectId id) {
-  if (id.algorithm != GitHashAlgorithm.sha1) {
-    throw const UnsupportedGitFormatException(
-      'Only SHA-1 references are currently supported.',
+/// Checks that [id] uses the repository's configured hash algorithm.
+void requireRefIdAlgorithm(GitObjectId id, GitHashAlgorithm algorithm) {
+  if (id.algorithm != algorithm) {
+    throw UnsupportedGitFormatException(
+      'Reference object IDs must use ${algorithm.gitName}.',
     );
   }
 }

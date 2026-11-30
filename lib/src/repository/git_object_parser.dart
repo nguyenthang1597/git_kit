@@ -16,11 +16,6 @@ import 'package:dart_git/src/repository/git_exception.dart';
 /// Decodes loose object content into the library's typed Git object models.
 class GitObjectParser {
   static GitObject parse(GitStoredObject stored) {
-    if (stored.id.algorithm != GitHashAlgorithm.sha1) {
-      throw const UnsupportedGitFormatException(
-        'Only SHA-1 Git objects are currently supported.',
-      );
-    }
     _verifyStoredId(stored);
 
     final object = switch (stored.type) {
@@ -54,7 +49,7 @@ class GitObjectParser {
         throw _malformed(stored, 'Tree entry name is not NUL-terminated.');
       }
       final objectIdStart = nameEnd + 1;
-      final objectIdEnd = objectIdStart + 20;
+      final objectIdEnd = objectIdStart + stored.id.byteLength;
       if (objectIdEnd > stored.content.length) {
         throw _malformed(stored, 'Tree entry has a truncated object ID.');
       }
@@ -80,6 +75,7 @@ class GitObjectParser {
       final mode = _parseMode(modeText, stored);
       final objectId = GitObjectId.parse(
         _toHex(stored.content.sublist(objectIdStart, objectIdEnd)),
+        algorithm: stored.id.algorithm,
       );
       entries.add(GitTreeEntry(name: name, mode: mode, objectId: objectId));
       offset = objectIdEnd;
@@ -235,7 +231,7 @@ class GitObjectParser {
 
   static GitObjectId _parseObjectId(String value, GitStoredObject stored) {
     try {
-      return GitObjectId.parse(value);
+      return GitObjectId.parse(value, algorithm: stored.id.algorithm);
     } on FormatException catch (error) {
       throw GitObjectFormatException(
         'Invalid object ID in ${stored.type.name} ${stored.id}.',
@@ -327,7 +323,8 @@ class GitObjectParser {
       '${stored.type.name} ${stored.content.length}\x00',
     );
     final serialized = [...header, ...stored.content];
-    if (GitObjectId.hash(serialized) != stored.id) {
+    if (GitObjectId.hash(serialized, algorithm: stored.id.algorithm) !=
+        stored.id) {
       throw GitObjectFormatException(
         'Stored object contents do not match ID ${stored.id}.',
         objectId: stored.id,

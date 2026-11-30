@@ -37,9 +37,10 @@ class GitRepository {
   static Future<GitRepository> init(
     Directory directory, {
     GitBackendType backend = GitBackendType.dart,
+    GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
   }) async {
     final instance = _createBackend(directory, backend);
-    await instance.initialize();
+    await instance.initialize(hashAlgorithm: hashAlgorithm);
     return GitRepository._(instance, directory.absolute);
   }
 
@@ -70,6 +71,9 @@ class GitRepository {
 
   final GitBackend backend;
   final Directory directory;
+
+  /// Returns the repository's configured object hash algorithm.
+  Future<GitHashAlgorithm> get hashAlgorithm => backend.hashAlgorithm;
 
   /// Reads the repository's index, returning an empty index if it is absent.
   Future<GitIndex> readIndex() => backend.readIndex();
@@ -134,7 +138,13 @@ class GitRepository {
       return entry.path != relativePath &&
           !entry.path.startsWith('$relativePath/');
     }).toList()..addAll(stagedEntries.values);
-    await writeIndex(GitIndex(version: index.version, entries: updatedEntries));
+    await writeIndex(
+      GitIndex(
+        version: index.version,
+        hashAlgorithm: index.hashAlgorithm,
+        entries: updatedEntries,
+      ),
+    );
   }
 
   /// Compares HEAD, the index, and the worktree without modifying the repo.
@@ -159,6 +169,7 @@ class GitRepository {
     final trackedPaths = <String>{...headEntries.keys, ...indexedEntries.keys};
     final ignoreRules = await _loadIgnoreRules();
     final fileModeEnabled = await _fileModeEnabled();
+    final hashAlgorithm = await backend.hashAlgorithm;
     final worktreeEntries = <String, _WorkingTreeEntry>{};
     await _collectWorktreeEntries(
       directory.path,
@@ -168,6 +179,7 @@ class GitRepository {
       fileModeEnabled,
       ignoreRules,
       trackedPaths,
+      hashAlgorithm,
     );
 
     final paths = <String>{
@@ -237,10 +249,10 @@ class GitRepository {
     GitObjectId oldTreeId,
     GitObjectId newTreeId,
   ) async {
-    final oldTree = await requireTree(oldTreeId);
-    final newTree = await requireTree(newTreeId);
-    final oldEntries = await _flattenTree(oldTree.id, '');
-    final newEntries = await _flattenTree(newTree.id, '');
+    await requireTree(oldTreeId);
+    await requireTree(newTreeId);
+    final oldEntries = await _flattenTree(oldTreeId, '');
+    final newEntries = await _flattenTree(newTreeId, '');
     return await _diffEntryMaps(_entryMap(oldEntries), _entryMap(newEntries));
   }
 
@@ -281,6 +293,7 @@ class GitRepository {
       await _fileModeEnabled(),
       await _loadIgnoreRules(),
       trackedPaths,
+      await backend.hashAlgorithm,
     );
     final comparedEntries = <String, GitIndexEntry>{
       for (final entry in worktreeEntries.entries)
@@ -383,7 +396,7 @@ class GitRepository {
     final parent = await requireCommit(pickedCommit.parentIds.single);
     final onto = await requireCommit(ontoId);
     return _planMergeEntries(
-      baseCommitId: parent.id,
+      baseCommitId: pickedCommit.parentIds.single,
       baseEntries: _entryMap(await _flattenTree(parent.treeId, '')),
       oursEntries: _entryMap(await _flattenTree(onto.treeId, '')),
       theirsEntries: _entryMap(await _flattenTree(pickedCommit.treeId, '')),
@@ -413,7 +426,7 @@ class GitRepository {
     final parent = await requireCommit(revertedCommit.parentIds.single);
     final onto = await requireCommit(ontoId);
     return _planMergeEntries(
-      baseCommitId: revertedCommit.id,
+      baseCommitId: commitId,
       baseEntries: _entryMap(await _flattenTree(revertedCommit.treeId, '')),
       oursEntries: _entryMap(await _flattenTree(onto.treeId, '')),
       theirsEntries: _entryMap(await _flattenTree(parent.treeId, '')),
@@ -637,7 +650,13 @@ class GitRepository {
       return entry.path != relativePath &&
           !entry.path.startsWith('$relativePath/');
     }).toList()..addAll(restored);
-    await writeIndex(GitIndex(version: index.version, entries: updatedEntries));
+    await writeIndex(
+      GitIndex(
+        version: index.version,
+        hashAlgorithm: index.hashAlgorithm,
+        entries: updatedEntries,
+      ),
+    );
   }
 
   /// Reads an object by ID, or returns `null` if it is absent.
@@ -823,7 +842,9 @@ class GitRepository {
       throw ArgumentError('expectedOld requires updateRef.');
     }
     if (updateRef != null) GitReferenceName.validate(updateRef);
-    if (expectedOld != null) requireSha1RefId(expectedOld);
+    if (expectedOld != null) {
+      requireRefIdAlgorithm(expectedOld, await backend.hashAlgorithm);
+    }
 
     final tree = await requireTypedObject(commit.treeId);
     if (tree is! GitTree) {
@@ -1004,7 +1025,7 @@ class GitRepository {
       }
       final blob = await requireBlob(entry.objectId);
       final linkTarget = entry.mode == GitFileMode.symbolicLink
-          ? _decodeSymlinkTarget(entry.path, blob)
+          ? _decodeSymlinkTarget(entry.path, blob, entry.objectId)
           : null;
       checkoutFiles[entry.path] = _CheckoutFile(
         entry: entry,
@@ -1050,6 +1071,7 @@ class GitRepository {
     await writeIndex(
       GitIndex(
         version: index.version,
+        hashAlgorithm: index.hashAlgorithm,
         entries: checkoutFiles.values.map((file) => file.entry).toList(),
       ),
     );
@@ -1088,7 +1110,11 @@ class GitRepository {
     }
   }
 
-  static String _decodeSymlinkTarget(String path, GitBlob blob) {
+  static String _decodeSymlinkTarget(
+    String path,
+    GitBlob blob,
+    GitObjectId objectId,
+  ) {
     try {
       final target = blob.text;
       if (target.contains('\x00')) {
@@ -1098,7 +1124,7 @@ class GitRepository {
     } on FormatException catch (error) {
       throw GitObjectFormatException(
         'Symlink target for "$path" is invalid: ${error.message}',
-        objectId: blob.id,
+        objectId: objectId,
       );
     }
   }
@@ -1119,6 +1145,7 @@ class GitRepository {
     bool fileModeEnabled,
     List<_IgnoreRule> ignoreRules,
     Set<String> trackedPaths,
+    GitHashAlgorithm hashAlgorithm,
   ) async {
     await for (final entity in Directory(
       absoluteDirectory,
@@ -1138,6 +1165,7 @@ class GitRepository {
           fileModeEnabled,
           [...ignoreRules, ..._readIgnoreRules(path)],
           trackedPaths,
+          hashAlgorithm,
         );
       } else if (type == FileSystemEntityType.file ||
           type == FileSystemEntityType.link) {
@@ -1149,7 +1177,7 @@ class GitRepository {
               : await File(entity.path).readAsBytes();
           final stat = isLink ? null : File(entity.path).statSync();
           worktreeEntries[path] = _WorkingTreeEntry(
-            objectId: GitBlob(content).id,
+            objectId: GitBlob(content).idFor(hashAlgorithm),
             content: content,
             mode: _modeForFile(
               isLink: isLink,

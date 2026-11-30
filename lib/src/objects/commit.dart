@@ -14,12 +14,10 @@ class GitCommit extends GitObject {
     required this.message,
     List<GitObjectId> parentIds = const [],
   }) : parentIds = List.unmodifiable(parentIds) {
-    if (treeId.algorithm != GitHashAlgorithm.sha1) {
-      throw ArgumentError('SHA-1 repository required for now');
-    }
-
-    if (this.parentIds.any((id) => id.algorithm != GitHashAlgorithm.sha1)) {
-      throw ArgumentError('Parent object IDs must use SHA-1');
+    if (this.parentIds.any((id) => id.algorithm != treeId.algorithm)) {
+      throw ArgumentError(
+        'Tree and parent object IDs must use the same hash algorithm',
+      );
     }
 
     if (message.contains('\x00')) {
@@ -32,6 +30,9 @@ class GitCommit extends GitObject {
   final String message;
   final List<GitObjectId> parentIds;
   final GitObjectId treeId;
+
+  @override
+  Iterable<GitObjectId> get referencedObjectIds => [treeId, ...parentIds];
 
   @override
   Uint8List encode() {

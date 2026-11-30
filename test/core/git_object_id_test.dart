@@ -19,6 +19,17 @@ void main() {
       expect(blob.id.hex, 'ce013625030ba8dba906f756967f9e9ca394464a');
     });
 
+    test('generates correct Git SHA-256', () {
+      final blob = GitBlob.text('hello\n');
+
+      final id = blob.idFor(GitHashAlgorithm.sha256);
+      expect(
+        id.hex,
+        '2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4',
+      );
+      expect(id.algorithm, GitHashAlgorithm.sha256);
+    });
+
     test('preserves binary content', () {
       final content = [0, 1, 2, 255, 128];
 

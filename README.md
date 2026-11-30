@@ -7,7 +7,7 @@ installed native `git` executable.
 ## Features
 
 - Serialize Git blobs, trees, commits, and annotated tags.
-- Initialize and open SHA-1 repositories.
+- Initialize and open SHA-1 and SHA-256 repositories.
 - Write and read loose Git objects using interchangeable backends.
 - Read packed objects in pure Dart, including base objects and OFS/REF deltas.
 - Stream blob content into and out of a repository.
@@ -96,8 +96,9 @@ an absent object; `requireObject` throws `GitObjectNotFoundException` instead.
 
 `readIndex()` reads the index file, returning an empty `GitIndex` when it is
 absent; `writeIndex(index)` atomically replaces it using `index.lock`. The codec
-supports SHA-1 index versions 2, 3, and 4, including staged entries and cached
-stat fields. Unknown optional extensions (uppercase signatures) are preserved;
+supports SHA-1 and SHA-256 index versions 2, 3, and 4, including staged entries
+and cached stat fields. Unknown optional extensions (uppercase signatures) are
+preserved;
 unknown required extensions (lowercase signatures), split indexes, and paths
 that are not valid UTF-8 are not supported. Index parsing and writing do not
 perform staging or working-tree updates.
@@ -205,15 +206,19 @@ stored in pack files. The pure-Dart backend does not maintain reflogs. The nativ
 backend delegates ref changes to Git, so reflog behavior follows the repository's
 Git configuration.
 
-Both backends currently support SHA-1 repositories. The pure-Dart backend reads
-version 2 pack indexes and version 2/3 packfiles, including OFS_DELTA and
-REF_DELTA resolution. Pack reads still load packfiles and expanded objects fully
-into memory. `readBlobStream()` streams loose blobs from the primary or alternate
-object directories and verifies their hash when fully consumed; packed blobs use
-the buffered reader fallback. `writeBlobStream()` incrementally hashes and
-compresses a loose blob. The native backend streams blob data through Git
+Both backends support SHA-1 and SHA-256 repositories. `GitObject.id` remains a
+SHA-1 compatibility accessor; use `idFor(algorithm)` to calculate a model's ID
+for another format, or use the ID returned by repository writes. SHA-256
+initialization through the native backend requires an installed Git version
+that supports `--object-format=sha256`. The pure-Dart backend reads version 2
+pack indexes and version 2/3 packfiles for both hash algorithms, including
+OFS_DELTA and REF_DELTA. Pack reads still load packfiles and expanded objects
+fully into memory. `readBlobStream()` streams loose blobs from the primary or
+alternate object directories and verifies their hash when fully consumed; packed
+blobs use the buffered reader fallback. `writeBlobStream()` incrementally hashes
+and compresses a loose blob. The native backend streams blob data through Git
 subprocess pipes. `repack()` delegates to `git repack -a -d`, and
 `garbageCollect()` delegates to `git gc`; both throw
 `GitOperationNotSupportedException` with the pure-Dart backend. Garbage
 collection follows Git's normal behavior and may eventually prune unreachable
-objects. SHA-256 repositories are not supported yet.
+objects.

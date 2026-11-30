@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/objects/tree_entry.dart';
@@ -12,6 +13,10 @@ class GitTree extends GitObject {
   }
 
   final List<GitTreeEntry> entries;
+
+  @override
+  Iterable<GitObjectId> get referencedObjectIds =>
+      entries.map((entry) => entry.objectId);
 
   @override
   Uint8List encode() {
