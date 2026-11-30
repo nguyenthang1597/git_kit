@@ -83,9 +83,9 @@ Repository operations expose typed `GitException` subclasses. Use
 `GitIndexLockException`, `GitWorktreeConflictException`,
 `GitReferenceConflictException`,
 `GitReferenceFormatException`, `GitReferenceNotFoundException`,
-`UnsupportedGitFormatException`, and `GitProcessException` to handle common
-failures. `readObject` returns `null` for an absent object; `requireObject`
-throws `GitObjectNotFoundException` instead.
+`GitOperationNotSupportedException`, `UnsupportedGitFormatException`, and
+`GitProcessException` to handle common failures. `readObject` returns `null` for
+an absent object; `requireObject` throws `GitObjectNotFoundException` instead.
 
 ## Index
 
@@ -203,5 +203,8 @@ Git configuration.
 Both backends currently support SHA-1 repositories. The pure-Dart backend reads
 version 2 pack indexes and version 2/3 packfiles, including OFS_DELTA and
 REF_DELTA resolution; pack files and expanded object contents are loaded fully
-into memory. It writes loose objects only, so pack writing and garbage collection
-remain unimplemented. SHA-256 repositories are not supported yet.
+into memory. `repack()` delegates to `git repack -a -d`, and
+`garbageCollect()` delegates to `git gc`; both throw
+`GitOperationNotSupportedException` with the pure-Dart backend. Garbage
+collection follows Git's normal behavior and may eventually prune unreachable
+objects. SHA-256 repositories are not supported yet.

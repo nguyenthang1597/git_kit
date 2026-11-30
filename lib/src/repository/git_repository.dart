@@ -779,6 +779,16 @@ class GitRepository {
   Future<GitObjectId> writeObject(GitObject object) =>
       backend.writeObject(object);
 
+  /// Re-packs repository objects using native Git.
+  ///
+  /// This operation is unavailable with the pure-Dart backend.
+  Future<void> repack() => backend.repack();
+
+  /// Runs native Git garbage collection on the repository.
+  ///
+  /// This operation is unavailable with the pure-Dart backend.
+  Future<void> garbageCollect() => backend.garbageCollect();
+
   /// Writes [commit] after verifying its tree and parent commits exist.
   ///
   /// When [updateRef] is provided without [expectedOld], the ref is created

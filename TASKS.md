@@ -68,8 +68,8 @@ tests in this repository; it does not imply full Git compatibility.
 
 - [x] Read SHA-1 packfiles (versions 2/3) and v2 index files in the pure-Dart
       backend, including OFS_DELTA and REF_DELTA resolution.
-- [ ] Write packfiles and implement garbage collection/repacking, or explicitly
-      delegate these operations to native Git only.
+- [x] Delegate pack writing/repacking and garbage collection to native Git;
+      the pure-Dart backend reports these operations as unsupported.
 - [ ] Support alternate object databases and Git object directories.
 - [ ] Add large-object streaming APIs to avoid loading all content into memory.
 - [ ] Add SHA-256 repository support throughout IDs, object serialization,

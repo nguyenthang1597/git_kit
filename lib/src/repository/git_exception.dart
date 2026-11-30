@@ -29,6 +29,14 @@ final class UnsupportedGitFormatException extends GitException {
   const new(super.message);
 }
 
+/// Raised when an operation is unavailable in the selected backend.
+final class GitOperationNotSupportedException extends GitException {
+  const new(this.operation)
+    : super('The "$operation" operation requires the native Git backend.');
+
+  final String operation;
+}
+
 /// Raised when an object or repository data is malformed or corrupt.
 final class GitObjectFormatException extends GitException {
   const new(super.message, {this.cause, this.objectId});

@@ -104,6 +104,85 @@ void main() {
     }
   }, skip: nativeGitSkip);
 
+  test('pure-Dart backend rejects native-only object maintenance', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+
+    await expectLater(
+      repository.repack(),
+      throwsA(
+        isA<GitOperationNotSupportedException>().having(
+          (error) => error.operation,
+          'operation',
+          'repack',
+        ),
+      ),
+    );
+    await expectLater(
+      repository.garbageCollect(),
+      throwsA(
+        isA<GitOperationNotSupportedException>().having(
+          (error) => error.operation,
+          'operation',
+          'garbage collection',
+        ),
+      ),
+    );
+  });
+
+  test(
+    'native backend delegates repacking and garbage collection to Git',
+    () async {
+      final repository = await GitRepository.init(
+        temporaryDirectory,
+        backend: GitBackendType.native,
+      );
+      final blob = GitBlob.text('retained packed object\n');
+      final blobId = await repository.writeObject(blob);
+      final treeId = await repository.writeObject(
+        GitTree(
+          entries: [
+            GitTreeEntry(
+              name: 'file.txt',
+              mode: GitFileMode.regularFile,
+              objectId: blobId,
+            ),
+          ],
+        ),
+      );
+      final signature = GitSignature(
+        name: 'Pack Test',
+        email: 'pack@example.test',
+        timestamp: DateTime.utc(2024),
+        timezone: '+0000',
+      );
+      await repository.createCommit(
+        GitCommit(
+          treeId: treeId,
+          author: signature,
+          committer: signature,
+          message: 'packed commit\n',
+        ),
+        updateRef: 'refs/heads/main',
+      );
+
+      await repository.repack();
+      final packDirectory = Directory(
+        '${temporaryDirectory.path}/.git/objects/pack',
+      );
+      expect(
+        packDirectory.listSync().whereType<File>().any(
+          (file) => file.path.endsWith('.pack'),
+        ),
+        isTrue,
+      );
+      expect((await repository.requireBlob(blobId)).text, blob.text);
+
+      await repository.garbageCollect();
+      expect((await repository.requireBlob(blobId)).text, blob.text);
+    },
+    skip: nativeGitSkip,
+  );
+
   test(
     'parses stored blobs, trees, commits, and tags into typed objects',
     () async {

@@ -79,4 +79,11 @@ abstract interface class GitBackend {
 
   /// Writes [object] and returns its object ID.
   Future<GitObjectId> writeObject(GitObject object);
+
+  /// Re-packs objects using the backend's supported object database tooling.
+  Future<void> repack();
+
+  /// Runs garbage collection using the backend's supported object database
+  /// tooling.
+  Future<void> garbageCollect();
 }

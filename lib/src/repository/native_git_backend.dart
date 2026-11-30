@@ -427,6 +427,16 @@ class NativeGitBackend implements GitBackend {
     return id;
   }
 
+  @override
+  Future<void> repack() async {
+    await _runGit(['repack', '-a', '-d']);
+  }
+
+  @override
+  Future<void> garbageCollect() async {
+    await _runGit(['gc']);
+  }
+
   Future<ProcessResult> _runGit(
     List<String> arguments, {
     List<int>? input,

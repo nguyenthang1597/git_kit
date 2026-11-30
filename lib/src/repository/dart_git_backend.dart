@@ -561,6 +561,16 @@ class DartGitBackend implements GitBackend {
     return id;
   }
 
+  @override
+  Future<void> repack() async {
+    throw const GitOperationNotSupportedException('repack');
+  }
+
+  @override
+  Future<void> garbageCollect() async {
+    throw const GitOperationNotSupportedException('garbage collection');
+  }
+
   static bool _isAbsolutePath(String path) =>
       path.startsWith(Platform.pathSeparator) ||
       (Platform.isWindows &&
