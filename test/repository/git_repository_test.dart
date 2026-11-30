@@ -1999,6 +1999,40 @@ void main() {
     );
   });
 
+  test('mergeBase handles deep diamond merge graphs in linear time', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final treeId = await repository.writeObject(GitTree(entries: []));
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    Future<GitObjectId> writeCommit(
+      String message, {
+      List<GitObjectId> parents = const [],
+    }) => repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: message,
+        parentIds: parents,
+      ),
+    );
+
+    var current = await writeCommit('root\n');
+    for (var depth = 0; depth < 25; depth++) {
+      final left = await writeCommit('left $depth\n', parents: [current]);
+      final right = await writeCommit('right $depth\n', parents: [current]);
+      current = await writeCommit('merge $depth\n', parents: [left, right]);
+    }
+    final branchA = await writeCommit('branch A\n', parents: [current]);
+    final branchB = await writeCommit('branch B\n', parents: [current]);
+
+    expect(await repository.mergeBase(branchA, branchB), current);
+  });
+
   test('creates commits and updates refs with compare-and-swap', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final treeId = await repository.writeObject(GitTree(entries: []));

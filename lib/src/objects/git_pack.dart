@@ -1,20 +1,22 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 
 /// Reader for the pack index v2 format used by modern Git repositories.
 final class GitPackIndex {
   new _({
     required this.algorithm,
     required this.packChecksum,
+    required this.fanout,
     required this.objectIds,
     required this.offsets,
+    required this.sortedOffsets,
+    required this.offsetPositions,
     required this.crc32Values,
     required this.idByOffset,
   });
@@ -23,34 +25,32 @@ final class GitPackIndex {
     List<int> contents, {
     GitHashAlgorithm algorithm = GitHashAlgorithm.sha1,
   }) {
-    final digestLength = _digestLength(algorithm);
-    final bytes = Uint8List.fromList(contents);
+    final digestLength = algorithm.digestLength;
+    final bytes = contents is Uint8List
+        ? contents
+        : Uint8List.fromList(contents);
     if (bytes.length < 8 + 256 * 4 + digestLength * 2) {
       throw const GitObjectFormatException('Pack index is truncated.');
     }
 
-    final expectedIndexChecksum = bytes.sublist(bytes.length - digestLength);
-    final actualIndexChecksum = _hashBytes(
-      bytes.sublist(0, bytes.length - digestLength),
-      algorithm,
-    );
-    if (!_bytesEqual(expectedIndexChecksum, actualIndexChecksum)) {
+    final bodyLength = bytes.length - digestLength;
+    final expectedIndexChecksum = Uint8List.sublistView(bytes, bodyLength);
+    final actualIndexChecksum = hashForAlgorithm(algorithm)
+        .convert(Uint8List.sublistView(bytes, 0, bodyLength))
+        .bytes;
+    if (!bytesEqual(expectedIndexChecksum, actualIndexChecksum)) {
       throw const GitObjectFormatException('Pack index checksum is invalid.');
     }
 
-    if (_uint32(bytes, 0) != 0xff744f63) {
-      throw const UnsupportedGitFormatException(
-        'Only Git pack index version 2 is supported.',
-      );
-    }
-    if (_uint32(bytes, 4) != 2) {
+    if (_uint32(bytes, 0) != 0xff744f63 || _uint32(bytes, 4) != 2) {
       throw const UnsupportedGitFormatException(
         'Only Git pack index version 2 is supported.',
       );
     }
 
     var previousFanout = 0;
-    final fanout = List<int>.generate(256, (index) {
+    final fanout = Uint32List(256);
+    for (var index = 0; index < 256; index++) {
       final value = _uint32(bytes, 8 + index * 4);
       if (value < previousFanout) {
         throw const GitObjectFormatException(
@@ -58,9 +58,9 @@ final class GitPackIndex {
         );
       }
       previousFanout = value;
-      return value;
-    });
-    final objectCount = fanout.last;
+      fanout[index] = value;
+    }
+    final objectCount = fanout[255];
     const namesOffset = 8 + 256 * 4;
     final crcOffset = namesOffset + objectCount * digestLength;
     final offsetsOffset = crcOffset + objectCount * 4;
@@ -78,19 +78,18 @@ final class GitPackIndex {
     final largeOffsetReferences = <int>[];
     var largeOffsetCount = 0;
     var previousId = '';
-    final seenByFirstByte = List<int>.filled(256, 0);
+    final seenByFirstByte = Uint32List(256);
 
     for (var index = 0; index < objectCount; index++) {
       final nameStart = namesOffset + index * digestLength;
-      final hex = _toHex(bytes, nameStart, digestLength);
+      final hex = bytesToHex(bytes, offset: nameStart, length: digestLength);
       if (index > 0 && hex.compareTo(previousId) <= 0) {
         throw const GitObjectFormatException(
           'Pack index object IDs are not strictly sorted.',
         );
       }
       previousId = hex;
-      final id = GitObjectId.parse(hex, algorithm: algorithm);
-      objectIds.add(id);
+      objectIds.add(GitObjectId.parse(hex, algorithm: algorithm));
       seenByFirstByte[bytes[nameStart]]++;
       crc32Values.add(_uint32(bytes, crcOffset + index * 4));
 
@@ -153,14 +152,26 @@ final class GitPackIndex {
       offsets.add(offset);
     }
 
+    final sortedOffsets = offsets.toList()..sort();
+    final offsetPositions = <int, int>{
+      for (var index = 0; index < sortedOffsets.length; index++)
+        sortedOffsets[index]: index,
+    };
     final packChecksum = Uint8List.fromList(
-      bytes.sublist(packChecksumOffset, packChecksumOffset + digestLength),
+      Uint8List.sublistView(
+        bytes,
+        packChecksumOffset,
+        packChecksumOffset + digestLength,
+      ),
     );
     return GitPackIndex._(
       algorithm: algorithm,
       packChecksum: packChecksum,
+      fanout: fanout,
       objectIds: List.unmodifiable(objectIds),
       offsets: List.unmodifiable(offsets),
+      sortedOffsets: List.unmodifiable(sortedOffsets),
+      offsetPositions: Map<int, int>.unmodifiable(offsetPositions),
       crc32Values: List.unmodifiable(crc32Values),
       idByOffset: Map<int, GitObjectId>.unmodifiable({
         for (var index = 0; index < offsets.length; index++)
@@ -171,8 +182,11 @@ final class GitPackIndex {
 
   final GitHashAlgorithm algorithm;
   final Uint8List packChecksum;
+  final Uint32List fanout;
   final List<GitObjectId> objectIds;
   final List<int> offsets;
+  final List<int> sortedOffsets;
+  final Map<int, int> offsetPositions;
   final List<int> crc32Values;
   final Map<int, GitObjectId> idByOffset;
 
@@ -191,8 +205,12 @@ final class GitPackIndex {
   GitObjectId? idAtOffset(int offset) => idByOffset[offset];
 
   int _indexOf(GitObjectId id) {
-    var low = 0;
-    var high = objectIds.length - 1;
+    if (objectIds.isEmpty) return -1;
+    final firstByte =
+        (_hexNibble(id.hex.codeUnitAt(0)) << 4) |
+        _hexNibble(id.hex.codeUnitAt(1));
+    var low = firstByte == 0 ? 0 : fanout[firstByte - 1];
+    var high = fanout[firstByte] - 1;
     while (low <= high) {
       final middle = low + ((high - low) >> 1);
       final comparison = objectIds[middle].hex.compareTo(id.hex);
@@ -231,9 +249,12 @@ final class GitPackFile {
         objectId: id,
       );
     }
-    final digestLength = _digestLength(index.algorithm);
+    final digestLength = index.algorithm.digestLength;
     if (bytes.length < 12 + digestLength ||
-        ascii.decode(bytes.sublist(0, 4), allowInvalid: true) != 'PACK') {
+        bytes[0] != 0x50 ||
+        bytes[1] != 0x41 ||
+        bytes[2] != 0x43 ||
+        bytes[3] != 0x4b) {
       throw GitObjectFormatException(
         'Invalid packfile header in ${file.path}.',
         objectId: id,
@@ -254,40 +275,29 @@ final class GitPackFile {
       );
     }
     final packEnd = bytes.length - digestLength;
-    if (!_bytesEqual(
-      bytes.sublist(packEnd),
-      _hashBytes(bytes.sublist(0, packEnd), index.algorithm),
-    )) {
+    final trailerChecksum = Uint8List.sublistView(bytes, packEnd);
+    final computedChecksum = hashForAlgorithm(index.algorithm)
+        .convert(Uint8List.sublistView(bytes, 0, packEnd))
+        .bytes;
+    if (!bytesEqual(trailerChecksum, computedChecksum)) {
       throw GitObjectFormatException(
         'Packfile checksum is invalid.',
         objectId: id,
       );
     }
-    if (!_bytesEqual(bytes.sublist(packEnd), index.packChecksum)) {
+    if (!bytesEqual(trailerChecksum, index.packChecksum)) {
       throw GitObjectFormatException(
         'Packfile checksum does not match its index.',
         objectId: id,
       );
     }
 
-    final offsets = index.offsets.toList()..sort();
-    final offsetPositions = <int, int>{
-      for (var index = 0; index < offsets.length; index++)
-        offsets[index]: index,
-    };
-    final byOffset = <int, GitObjectId>{
-      for (final packedOffset in index.offsets)
-        packedOffset: index.idAtOffset(packedOffset)!,
-    };
     final activeOffsets = <int>{};
     return await _decodeAt(
       id: id,
       offset: offset,
       bytes: bytes,
       packEnd: packEnd,
-      offsets: offsets,
-      offsetPositions: offsetPositions,
-      byOffset: byOffset,
       activeOffsets: activeOffsets,
       readExternal: readExternal,
     );
@@ -298,9 +308,6 @@ final class GitPackFile {
     required int offset,
     required Uint8List bytes,
     required int packEnd,
-    required List<int> offsets,
-    required Map<int, int> offsetPositions,
-    required Map<int, GitObjectId> byOffset,
     required Set<int> activeOffsets,
     required Future<GitStoredObject?> Function(GitObjectId id) readExternal,
   }) async {
@@ -311,15 +318,15 @@ final class GitPackFile {
       );
     }
     try {
-      final entryIndex = offsetPositions[offset];
+      final entryIndex = index.offsetPositions[offset];
       if (entryIndex == null || offset >= packEnd) {
         throw GitObjectFormatException(
           'Pack index points outside the packfile.',
           objectId: id,
         );
       }
-      final entryEnd = entryIndex + 1 < offsets.length
-          ? offsets[entryIndex + 1]
+      final entryEnd = entryIndex + 1 < index.sortedOffsets.length
+          ? index.sortedOffsets[entryIndex + 1]
           : packEnd;
       if (entryEnd > packEnd || entryEnd <= offset) {
         throw GitObjectFormatException(
@@ -368,7 +375,7 @@ final class GitPackFile {
           distance = ((distance + 1) << 7) | (distanceByte & 0x7f);
         }
         final baseOffset = offset - distance;
-        final baseId = byOffset[baseOffset];
+        final baseId = index.idByOffset[baseOffset];
         if (baseId == null) {
           throw GitObjectFormatException(
             'OFS_DELTA refers to an object absent from its pack index.',
@@ -380,14 +387,11 @@ final class GitPackFile {
           offset: baseOffset,
           bytes: bytes,
           packEnd: packEnd,
-          offsets: offsets,
-          offsetPositions: offsetPositions,
-          byOffset: byOffset,
           activeOffsets: activeOffsets,
           readExternal: readExternal,
         );
       } else if (packedType == 7) {
-        final digestLength = _digestLength(index.algorithm);
+        final digestLength = index.algorithm.digestLength;
         if (cursor + digestLength > entryEnd) {
           throw GitObjectFormatException(
             'Truncated REF_DELTA base object ID.',
@@ -395,7 +399,7 @@ final class GitPackFile {
           );
         }
         final baseId = GitObjectId.parse(
-          _toHex(bytes, cursor, digestLength),
+          bytesToHex(bytes, offset: cursor, length: digestLength),
           algorithm: index.algorithm,
         );
         cursor += digestLength;
@@ -406,9 +410,6 @@ final class GitPackFile {
             offset: localBaseOffset,
             bytes: bytes,
             packEnd: packEnd,
-            offsets: offsets,
-            offsetPositions: offsetPositions,
-            byOffset: byOffset,
             activeOffsets: activeOffsets,
             readExternal: readExternal,
           );
@@ -443,7 +444,7 @@ final class GitPackFile {
       late final Uint8List inflated;
       try {
         inflated = Uint8List.fromList(
-          ZLibDecoder().convert(bytes.sublist(cursor, entryEnd)),
+          ZLibDecoder().convert(Uint8List.sublistView(bytes, cursor, entryEnd)),
         );
       } on Object catch (error) {
         throw GitObjectFormatException(
@@ -460,7 +461,7 @@ final class GitPackFile {
       }
       final expectedCrc = index.crc32For(id);
       if (expectedCrc == null ||
-          _crc32(bytes.sublist(offset, entryEnd)) != expectedCrc) {
+          _crc32Range(bytes, offset, entryEnd) != expectedCrc) {
         throw GitObjectFormatException(
           'Packed object CRC does not match its index.',
           objectId: id,
@@ -471,11 +472,8 @@ final class GitPackFile {
           ? inflated
           : _applyDelta(baseObject.content, inflated, id);
       final type = baseObject?.type ?? objectType!;
-      final serialized = <int>[
-        ...ascii.encode('${type.name} ${content.length}\x00'),
-        ...content,
-      ];
-      if (GitObjectId.hash(serialized, algorithm: index.algorithm) != id) {
+      if (hashGitObjectContent(type, content, algorithm: index.algorithm) !=
+          id) {
         throw GitObjectFormatException(
           'Packed object hash does not match $id.',
           objectId: id,
@@ -488,7 +486,7 @@ final class GitPackFile {
   }
 }
 
-Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
+Uint8List _applyDelta(Uint8List base, Uint8List delta, GitObjectId id) {
   var cursor = 0;
   final baseSize = _readDeltaVarint(delta, cursor, id);
   cursor = baseSize.nextOffset;
@@ -501,7 +499,7 @@ Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
     );
   }
 
-  final result = BytesBuilder(copy: false);
+  final result = Uint8List(resultSize.value);
   var written = 0;
   while (cursor < delta.length) {
     final opcode = delta[cursor++];
@@ -520,7 +518,7 @@ Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
           objectId: id,
         );
       }
-      result.add(delta.sublist(cursor, cursor + copyLength));
+      result.setRange(written, written + copyLength, delta, cursor);
       cursor += copyLength;
       written += copyLength;
       continue;
@@ -558,7 +556,7 @@ Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
         objectId: id,
       );
     }
-    result.add(base.sublist(copyOffset, copyOffset + copyLength));
+    result.setRange(written, written + copyLength, base, copyOffset);
     written += copyLength;
   }
 
@@ -568,7 +566,7 @@ Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
       objectId: id,
     );
   }
-  return result.takeBytes();
+  return result;
 }
 
 ({int value, int nextOffset}) _readDeltaVarint(
@@ -593,43 +591,31 @@ Uint8List _applyDelta(List<int> base, List<int> delta, GitObjectId id) {
   }
 }
 
-int _digestLength(GitHashAlgorithm algorithm) => switch (algorithm) {
-  GitHashAlgorithm.sha1 => 20,
-  GitHashAlgorithm.sha256 => 32,
-};
-
-List<int> _hashBytes(List<int> bytes, GitHashAlgorithm algorithm) =>
-    switch (algorithm) {
-      GitHashAlgorithm.sha1 => sha1.convert(bytes).bytes,
-      GitHashAlgorithm.sha256 => sha256.convert(bytes).bytes,
-    };
-
 int _uint32(List<int> bytes, int offset) =>
     (bytes[offset] << 24) |
     (bytes[offset + 1] << 16) |
     (bytes[offset + 2] << 8) |
     bytes[offset + 3];
 
-String _toHex(List<int> bytes, int offset, int length) => bytes
-    .sublist(offset, offset + length)
-    .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-    .join();
+int _hexNibble(int codeUnit) =>
+    codeUnit <= 0x39 ? codeUnit - 0x30 : codeUnit - 0x61 + 10;
 
-bool _bytesEqual(List<int> left, List<int> right) {
-  if (left.length != right.length) return false;
-  for (var index = 0; index < left.length; index++) {
-    if (left[index] != right[index]) return false;
-  }
-  return true;
-}
-
-int _crc32(List<int> bytes) {
-  var crc = 0xffffffff;
-  for (final byte in bytes) {
-    crc ^= byte;
+final Uint32List _crc32Table = () {
+  final table = Uint32List(256);
+  for (var index = 0; index < 256; index++) {
+    var value = index;
     for (var bit = 0; bit < 8; bit++) {
-      crc = (crc & 1) == 1 ? (crc >> 1) ^ 0xedb88320 : crc >> 1;
+      value = (value & 1) == 1 ? (value >>> 1) ^ 0xedb88320 : value >>> 1;
     }
+    table[index] = value;
+  }
+  return table;
+}();
+
+int _crc32Range(List<int> bytes, int start, int end) {
+  var crc = 0xffffffff;
+  for (var index = start; index < end; index++) {
+    crc = _crc32Table[(crc ^ bytes[index]) & 0xff] ^ (crc >>> 8);
   }
   return (crc ^ 0xffffffff) & 0xffffffff;
 }

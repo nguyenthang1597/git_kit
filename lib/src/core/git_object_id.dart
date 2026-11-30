@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:crypto/crypto.dart';
 import 'package:meta/meta.dart';
 
@@ -61,9 +63,15 @@ class GitObjectId {
 
   int get byteLength => hex.length ~/ 2;
   List<int> toBytes() {
-    return List.generate(
-      byteLength,
-      (i) => int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16),
-    );
+    final bytes = Uint8List(byteLength);
+    for (var index = 0; index < byteLength; index++) {
+      final high = _hexNibble(hex.codeUnitAt(index * 2));
+      final low = _hexNibble(hex.codeUnitAt(index * 2 + 1));
+      bytes[index] = (high << 4) | low;
+    }
+    return bytes;
   }
+
+  static int _hexNibble(int codeUnit) =>
+      codeUnit <= 0x39 ? codeUnit - 0x30 : codeUnit - 0x57;
 }

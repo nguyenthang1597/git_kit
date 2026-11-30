@@ -7,6 +7,7 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/index/git_index_entry.dart';
 import 'package:dart_git/src/index/git_index_extension.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 import 'package:meta/meta.dart';
 
 /// The Git index file, including its version, entries, and extensions.
@@ -33,18 +34,20 @@ class GitIndex {
     List<int> contents, {
     GitHashAlgorithm algorithm = GitHashAlgorithm.sha1,
   }) {
-    final hashLength = _hashByteLength(algorithm);
+    final hashLength = algorithm.digestLength;
     if (contents.length < 12 + hashLength) {
       throw const GitIndexFormatException('Git index is truncated.');
     }
-    final bytes = Uint8List.fromList(contents);
+    final bytes = contents is Uint8List
+        ? contents
+        : Uint8List.fromList(contents);
     final checksumOffset = bytes.length - hashLength;
     final expectedChecksum = GitObjectId.hash(
-      bytes.sublist(0, checksumOffset),
+      Uint8List.sublistView(bytes, 0, checksumOffset),
       algorithm: algorithm,
     );
     final actualChecksum = _idFromBytes(
-      bytes.sublist(checksumOffset),
+      Uint8List.sublistView(bytes, checksumOffset),
       algorithm,
     );
     if (actualChecksum != expectedChecksum) {
@@ -80,7 +83,10 @@ class GitIndex {
       final uid = reader.readUint32();
       final gid = reader.readUint32();
       final size = reader.readUint32();
-      final objectId = _idFromBytes(reader.readBytes(hashLength), algorithm);
+      final objectId = _idFromBytes(
+        reader.readBytesView(hashLength),
+        algorithm,
+      );
       final flags = reader.readUint16();
       final hasExtendedFlags = flags & 0x4000 != 0;
       if (hasExtendedFlags && version == 2) {
@@ -98,12 +104,13 @@ class GitIndex {
             'Version 4 index path prefix is invalid.',
           );
         }
-        pathBytes = [
-          ...previousPath.take(previousPath.length - stripLength),
-          ...reader.readNulTerminatedBytes(),
-        ];
+        final prefixLength = previousPath.length - stripLength;
+        final suffix = reader.readNulTerminatedBytesView();
+        pathBytes = Uint8List(prefixLength + suffix.length)
+          ..setRange(0, prefixLength, previousPath)
+          ..setRange(prefixLength, prefixLength + suffix.length, suffix);
       } else {
-        pathBytes = reader.readNulTerminatedBytes();
+        pathBytes = reader.readNulTerminatedBytesView();
       }
       final declaredPathLength = flags & 0x0fff;
       if (declaredPathLength !=
@@ -117,7 +124,8 @@ class GitIndex {
       if (version != 4) {
         final entryLength = reader.offset - entryStart;
         final paddingLength = (8 - entryLength % 8) % 8;
-        for (final byte in reader.readBytes(paddingLength)) {
+        final padding = reader.readBytesView(paddingLength);
+        for (final byte in padding) {
           if (byte != 0) {
             throw const GitIndexFormatException(
               'Index entry padding is not zero-filled.',
@@ -162,14 +170,14 @@ class GitIndex {
         throw const GitIndexFormatException('Truncated Git index extension.');
       }
       final signature = _decodeAscii(
-        reader.readBytes(4),
+        reader.readBytesView(4),
         'extension signature',
       );
       final length = reader.readUint32();
       if (length > reader.remaining) {
         throw const GitIndexFormatException('Truncated Git index extension.');
       }
-      if (!RegExp(r'^[A-Za-z]{4}$').hasMatch(signature)) {
+      if (!_extensionSignaturePattern.hasMatch(signature)) {
         throw const GitIndexFormatException(
           'Invalid Git index extension signature.',
         );
@@ -191,6 +199,8 @@ class GitIndex {
     );
   }
 
+  static final _extensionSignaturePattern = RegExp(r'^[A-Za-z]{4}$');
+
   final List<GitIndexEntry> entries;
   final List<GitIndexExtension> extensions;
   final GitHashAlgorithm hashAlgorithm;
@@ -198,12 +208,11 @@ class GitIndex {
 
   /// Encodes the index and appends its checksum.
   Uint8List encode() {
-    final output = <int>[
-      ...ascii.encode('DIRC'),
-      ..._uint32Bytes(version),
-      ..._uint32Bytes(entries.length),
-    ];
-    var previousPath = <int>[];
+    final output = BytesBuilder(copy: false)..add(ascii.encode('DIRC'));
+    _addUint32(output, version);
+    _addUint32(output, entries.length);
+
+    var previousPath = const <int>[];
     for (final entry in entries) {
       final pathBytes = utf8.encode(entry.path);
       final hasExtendedFlags =
@@ -214,65 +223,75 @@ class GitIndex {
         );
       }
       final entryStart = output.length;
-      for (final value in [
-        entry.ctimeSeconds,
-        entry.ctimeNanoseconds,
-        entry.mtimeSeconds,
-        entry.mtimeNanoseconds,
-        entry.device,
-        entry.inode,
-        int.parse(entry.mode.value, radix: 8),
-        entry.uid,
-        entry.gid,
-        entry.size,
-      ]) {
-        output.addAll(_uint32Bytes(value));
-      }
+      _addUint32(output, entry.ctimeSeconds);
+      _addUint32(output, entry.ctimeNanoseconds);
+      _addUint32(output, entry.mtimeSeconds);
+      _addUint32(output, entry.mtimeNanoseconds);
+      _addUint32(output, entry.device);
+      _addUint32(output, entry.inode);
+      _addUint32(output, int.parse(entry.mode.value, radix: 8));
+      _addUint32(output, entry.uid);
+      _addUint32(output, entry.gid);
+      _addUint32(output, entry.size);
       if (entry.objectId.algorithm != hashAlgorithm) {
         throw UnsupportedGitFormatException(
           'Index object IDs must use $hashAlgorithm.',
         );
       }
-      output.addAll(entry.objectId.toBytes());
+      output.add(entry.objectId.toBytes());
       final nameLength = pathBytes.length > 0x0fff ? 0x0fff : pathBytes.length;
       final flags =
           (entry.assumeValid ? 0x8000 : 0) |
           (hasExtendedFlags ? 0x4000 : 0) |
           (entry.stage << 12) |
           nameLength;
-      output.addAll(_uint16Bytes(flags));
-      if (hasExtendedFlags) output.addAll(_uint16Bytes(entry.extendedFlags));
+      _addUint16(output, flags);
+      if (hasExtendedFlags) _addUint16(output, entry.extendedFlags);
 
       if (version == 4) {
         final commonLength = _commonPrefixLength(previousPath, pathBytes);
         output
-          ..addAll(_encodeVarint(previousPath.length - commonLength))
-          ..addAll(pathBytes.skip(commonLength))
-          ..add(0);
+          ..add(_encodeVarint(previousPath.length - commonLength))
+          ..add(commonLength == 0 ? pathBytes : pathBytes.sublist(commonLength))
+          ..addByte(0);
       } else {
         output
-          ..addAll(pathBytes)
-          ..add(0);
-        while ((output.length - entryStart) % 8 != 0) {
-          output.add(0);
+          ..add(pathBytes)
+          ..addByte(0);
+        final remainder = (output.length - entryStart) % 8;
+        if (remainder != 0) {
+          output.add(Uint8List(8 - remainder));
         }
       }
       previousPath = pathBytes;
     }
 
     for (final extension in extensions) {
-      output
-        ..addAll(ascii.encode(extension.signature))
-        ..addAll(_uint32Bytes(extension.data.length))
-        ..addAll(extension.data);
+      output.add(ascii.encode(extension.signature));
+      _addUint32(output, extension.data.length);
+      output.add(extension.data);
     }
-    output.addAll(GitObjectId.hash(output, algorithm: hashAlgorithm).toBytes());
-    return Uint8List.fromList(output);
+
+    final body = output.takeBytes();
+    final checksum = GitObjectId.hash(body, algorithm: hashAlgorithm).toBytes();
+    return Uint8List(body.length + checksum.length)
+      ..setRange(0, body.length, body)
+      ..setRange(body.length, body.length + checksum.length, checksum);
   }
 
   static List<GitIndexEntry> _sortedEntries(List<GitIndexEntry> entries) {
-    final sorted = [...entries]..sort(_compareEntries);
-    return sorted;
+    if (entries.length < 2) return [...entries];
+    final keyed =
+        [
+          for (final entry in entries)
+            (entry: entry, pathBytes: utf8.encode(entry.path)),
+        ]..sort((left, right) {
+          final pathComparison = _compareBytes(left.pathBytes, right.pathBytes);
+          return pathComparison != 0
+              ? pathComparison
+              : left.entry.stage.compareTo(right.entry.stage);
+        });
+    return [for (final item in keyed) item.entry];
   }
 
   static void _validateEntries(
@@ -307,17 +326,15 @@ class GitIndex {
           'Version 2 index cannot store extended flags.',
         );
       }
-      [
-        entry.ctimeSeconds,
-        entry.ctimeNanoseconds,
-        entry.mtimeSeconds,
-        entry.mtimeNanoseconds,
-        entry.device,
-        entry.inode,
-        entry.uid,
-        entry.gid,
-        entry.size,
-      ].forEach(_validateUint32);
+      _validateUint32(entry.ctimeSeconds);
+      _validateUint32(entry.ctimeNanoseconds);
+      _validateUint32(entry.mtimeSeconds);
+      _validateUint32(entry.mtimeNanoseconds);
+      _validateUint32(entry.device);
+      _validateUint32(entry.inode);
+      _validateUint32(entry.uid);
+      _validateUint32(entry.gid);
+      _validateUint32(entry.size);
       final identity = '${entry.path}\x00${entry.stage}';
       if (!seen.add(identity)) {
         throw ArgumentError.value(
@@ -331,7 +348,7 @@ class GitIndex {
 
   static void _validateExtensions(List<GitIndexExtension> extensions) {
     for (final extension in extensions) {
-      if (!RegExp(r'^[A-Za-z]{4}$').hasMatch(extension.signature)) {
+      if (!_extensionSignaturePattern.hasMatch(extension.signature)) {
         throw ArgumentError.value(extension.signature, 'signature');
       }
       if (_isMandatoryExtension(extension.signature)) {
@@ -362,29 +379,33 @@ class GitIndex {
           );
 
   static void _validateEntryOrder(List<GitIndexEntry> entries) {
+    if (entries.length < 2) return;
+    var previousBytes = utf8.encode(entries.first.path);
+    var previousStage = entries.first.stage;
     for (var index = 1; index < entries.length; index++) {
-      if (_compareEntries(entries[index - 1], entries[index]) >= 0) {
+      final current = entries[index];
+      final currentBytes = utf8.encode(current.path);
+      final pathComparison = _compareBytes(previousBytes, currentBytes);
+      final comparison = pathComparison != 0
+          ? pathComparison
+          : previousStage.compareTo(current.stage);
+      if (comparison >= 0) {
         throw const GitIndexFormatException(
           'Git index entries are not sorted or contain duplicates.',
         );
       }
+      previousBytes = currentBytes;
+      previousStage = current.stage;
     }
   }
 
-  static int _compareEntries(GitIndexEntry left, GitIndexEntry right) {
-    final leftBytes = utf8.encode(left.path);
-    final rightBytes = utf8.encode(right.path);
-    final length = leftBytes.length < rightBytes.length
-        ? leftBytes.length
-        : rightBytes.length;
+  static int _compareBytes(List<int> left, List<int> right) {
+    final length = left.length < right.length ? left.length : right.length;
     for (var index = 0; index < length; index++) {
-      final comparison = leftBytes[index].compareTo(rightBytes[index]);
+      final comparison = left[index].compareTo(right[index]);
       if (comparison != 0) return comparison;
     }
-    final pathComparison = leftBytes.length.compareTo(rightBytes.length);
-    return pathComparison != 0
-        ? pathComparison
-        : left.stage.compareTo(right.stage);
+    return left.length.compareTo(right.length);
   }
 
   static int _commonPrefixLength(List<int> left, List<int> right) {
@@ -436,19 +457,11 @@ class GitIndex {
   }
 
   static GitObjectId _idFromBytes(List<int> bytes, GitHashAlgorithm algorithm) {
-    if (bytes.length != _hashByteLength(algorithm)) {
+    if (bytes.length != algorithm.digestLength) {
       throw GitIndexFormatException('Invalid $algorithm object ID length.');
     }
-    return GitObjectId.parse(
-      bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join(),
-      algorithm: algorithm,
-    );
+    return GitObjectId.parse(bytesToHex(bytes), algorithm: algorithm);
   }
-
-  static int _hashByteLength(GitHashAlgorithm algorithm) => switch (algorithm) {
-    GitHashAlgorithm.sha1 => 20,
-    GitHashAlgorithm.sha256 => 32,
-  };
 
   static bool _isMandatoryExtension(String signature) {
     final first = signature.codeUnitAt(0);
@@ -465,7 +478,7 @@ class GitIndex {
     }
   }
 
-  static List<int> _uint16Bytes(int value) {
+  static void _addUint16(BytesBuilder output, int value) {
     if (value < 0 || value > 0xffff) {
       throw ArgumentError.value(
         value,
@@ -473,17 +486,18 @@ class GitIndex {
         'Must be an unsigned 16-bit integer.',
       );
     }
-    return [value >> 8, value & 0xff];
+    output
+      ..addByte(value >> 8)
+      ..addByte(value & 0xff);
   }
 
-  static List<int> _uint32Bytes(int value) {
+  static void _addUint32(BytesBuilder output, int value) {
     _validateUint32(value);
-    return [
-      (value >> 24) & 0xff,
-      (value >> 16) & 0xff,
-      (value >> 8) & 0xff,
-      value & 0xff,
-    ];
+    output
+      ..addByte((value >> 24) & 0xff)
+      ..addByte((value >> 16) & 0xff)
+      ..addByte((value >> 8) & 0xff)
+      ..addByte(value & 0xff);
   }
 }
 
@@ -510,15 +524,16 @@ Future<void> writeGitIndexFile(File file, GitIndex index) async {
 }
 
 class _IndexReader {
-  new(this.bytes, this.limit);
+  new(this.bytes, this.limit) : _byteData = ByteData.sublistView(bytes);
 
   final Uint8List bytes;
+  final ByteData _byteData;
   final int limit;
   int offset = 0;
 
   int get remaining => limit - offset;
 
-  List<int> readBytes(int length) {
+  Uint8List readBytes(int length) {
     if (length < 0 || length > remaining) {
       throw const GitIndexFormatException('Git index is truncated.');
     }
@@ -527,14 +542,23 @@ class _IndexReader {
     return result;
   }
 
-  List<int> readNulTerminatedBytes() {
+  Uint8List readBytesView(int length) {
+    if (length < 0 || length > remaining) {
+      throw const GitIndexFormatException('Git index is truncated.');
+    }
+    final result = Uint8List.sublistView(bytes, offset, offset + length);
+    offset += length;
+    return result;
+  }
+
+  Uint8List readNulTerminatedBytesView() {
     final end = bytes.indexOf(0, offset);
     if (end < 0 || end >= limit) {
       throw const GitIndexFormatException(
         'Git index path is missing its NUL terminator.',
       );
     }
-    final result = bytes.sublist(offset, end);
+    final result = Uint8List.sublistView(bytes, offset, end);
     offset = end + 1;
     return result;
   }
@@ -543,7 +567,7 @@ class _IndexReader {
     if (remaining < 2) {
       throw const GitIndexFormatException('Git index is truncated.');
     }
-    final value = ByteData.sublistView(bytes).getUint16(offset);
+    final value = _byteData.getUint16(offset);
     offset += 2;
     return value;
   }
@@ -552,17 +576,24 @@ class _IndexReader {
     if (remaining < 4) {
       throw const GitIndexFormatException('Git index is truncated.');
     }
-    final value = ByteData.sublistView(bytes).getUint32(offset);
+    final value = _byteData.getUint32(offset);
     offset += 4;
     return value;
   }
 
+  int _readByte() {
+    if (remaining < 1) {
+      throw const GitIndexFormatException('Git index is truncated.');
+    }
+    return bytes[offset++];
+  }
+
   int readVarint() {
-    var byte = readBytes(1).single;
+    var byte = _readByte();
     var value = byte & 0x7f;
     while (byte & 0x80 != 0) {
       value++;
-      byte = readBytes(1).single;
+      byte = _readByte();
       value = (value << 7) | (byte & 0x7f);
     }
     return value;

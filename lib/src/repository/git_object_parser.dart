@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dart_git/src/core/git_file_mode.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
@@ -12,19 +13,30 @@ import 'package:dart_git/src/objects/tree.dart';
 import 'package:dart_git/src/objects/tree_entry.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 
 /// Decodes loose object content into the library's typed Git object models.
 class GitObjectParser {
+  static final _signaturePattern = RegExp(
+    r'^(.+) <([^<>]+)> (-?[0-9]+) ([+-][0-9]{4})$',
+  );
+  static final _timezonePattern = RegExp(
+    r'^[+-](?:[01][0-9]|2[0-3])[0-5][0-9]$',
+  );
+
   static GitObject parse(GitStoredObject stored) {
     _verifyStoredId(stored);
 
+    if (stored.type == GitObjectType.blob) {
+      return GitBlob(stored.content);
+    }
     final object = switch (stored.type) {
       GitObjectType.blob => GitBlob(stored.content),
       GitObjectType.tree => _parseTree(stored),
       GitObjectType.commit => _parseCommit(stored),
       GitObjectType.tag => _parseTag(stored),
     };
-    if (!_sameBytes(object.encode(), stored.content)) {
+    if (!bytesEqual(object.encode(), stored.content)) {
       throw GitObjectFormatException(
         'The ${stored.type.name} object cannot be represented without '
         'data loss.',
@@ -35,32 +47,37 @@ class GitObjectParser {
   }
 
   static GitTree _parseTree(GitStoredObject stored) {
+    final content = stored.content;
     final entries = <GitTreeEntry>[];
     final names = <String>{};
     var offset = 0;
-    while (offset < stored.content.length) {
-      final modeEnd = _indexOf(stored.content, 32, offset);
+    while (offset < content.length) {
+      final modeEnd = _indexOf(content, 32, offset);
       if (modeEnd < 0) {
         throw _malformed(stored, 'Tree entry is missing its mode separator.');
       }
       final nameStart = modeEnd + 1;
-      final nameEnd = _indexOf(stored.content, 0, nameStart);
+      final nameEnd = _indexOf(content, 0, nameStart);
       if (nameEnd < 0) {
         throw _malformed(stored, 'Tree entry name is not NUL-terminated.');
       }
       final objectIdStart = nameEnd + 1;
       final objectIdEnd = objectIdStart + stored.id.byteLength;
-      if (objectIdEnd > stored.content.length) {
+      if (objectIdEnd > content.length) {
         throw _malformed(stored, 'Tree entry has a truncated object ID.');
       }
 
-      final modeBytes = stored.content.sublist(offset, modeEnd);
-      if (modeBytes.any((byte) => byte < 48 || byte > 57)) {
-        throw _malformed(stored, 'Tree entry mode is not numeric.');
+      for (var index = offset; index < modeEnd; index++) {
+        final byte = content[index];
+        if (byte < 48 || byte > 57) {
+          throw _malformed(stored, 'Tree entry mode is not numeric.');
+        }
       }
-      final modeText = ascii.decode(modeBytes);
+      final modeText = ascii.decode(
+        Uint8List.sublistView(content, offset, modeEnd),
+      );
       final name = _decodeUtf8(
-        stored.content.sublist(nameStart, nameEnd),
+        Uint8List.sublistView(content, nameStart, nameEnd),
         stored,
         'Tree entry name is not valid UTF-8.',
       );
@@ -74,7 +91,11 @@ class GitObjectParser {
       }
       final mode = _parseMode(modeText, stored);
       final objectId = GitObjectId.parse(
-        _toHex(stored.content.sublist(objectIdStart, objectIdEnd)),
+        bytesToHex(
+          content,
+          offset: objectIdStart,
+          length: stored.id.byteLength,
+        ),
         algorithm: stored.id.algorithm,
       );
       entries.add(GitTreeEntry(name: name, mode: mode, objectId: objectId));
@@ -256,8 +277,7 @@ class GitObjectParser {
     GitStoredObject stored,
     String header,
   ) {
-    final match = RegExp(r'^(.+) <([^<>]+)> (-?[0-9]+) ([+-][0-9]{4})$')
-        .firstMatch(value);
+    final match = _signaturePattern.firstMatch(value);
     if (match == null) {
       throw _malformed(stored, 'Invalid $header signature.');
     }
@@ -273,7 +293,7 @@ class GitObjectParser {
         name.contains('\r') ||
         email.contains('<') ||
         email.contains('>') ||
-        !RegExp(r'^[+-](?:[01][0-9]|2[0-3])[0-5][0-9]$').hasMatch(timezone) ||
+        !_timezonePattern.hasMatch(timezone) ||
         seconds < -8640000000000 ||
         seconds > 8640000000000) {
       throw _malformed(stored, 'Invalid $header signature.');
@@ -319,11 +339,11 @@ class GitObjectParser {
   }
 
   static void _verifyStoredId(GitStoredObject stored) {
-    final header = ascii.encode(
-      '${stored.type.name} ${stored.content.length}\x00',
-    );
-    final serialized = [...header, ...stored.content];
-    if (GitObjectId.hash(serialized, algorithm: stored.id.algorithm) !=
+    if (hashGitObjectContent(
+          stored.type,
+          stored.content,
+          algorithm: stored.id.algorithm,
+        ) !=
         stored.id) {
       throw GitObjectFormatException(
         'Stored object contents do not match ID ${stored.id}.',
@@ -342,16 +362,5 @@ class GitObjectParser {
       if (bytes[index] == value) return index;
     }
     return -1;
-  }
-
-  static String _toHex(List<int> bytes) =>
-      bytes.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
-
-  static bool _sameBytes(List<int> first, List<int> second) {
-    if (first.length != second.length) return false;
-    for (var index = 0; index < first.length; index++) {
-      if (first[index] != second[index]) return false;
-    }
-    return true;
   }
 }

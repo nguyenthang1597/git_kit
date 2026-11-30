@@ -3,18 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/index/git_index.dart';
-
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
-
 import 'package:dart_git/src/objects/git_pack.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 import 'package:dart_git/src/repository/git_remote.dart';
@@ -30,6 +28,17 @@ class DartGitBackend implements GitBackend {
   /// `GIT_OBJECT_DIRECTORY` and the repository's configured object directory.
   final Directory? objectDirectory;
 
+  static final _gitDirFilePattern = RegExp(r'^gitdir:\s*(.+)$');
+  static final _symbolicRefPattern = RegExp(r'^ref: (.+)\n?$');
+  static final _looseBlobHeaderPattern = RegExp(r'^blob ([0-9]+)$');
+  static final _looseObjectHeaderPattern = RegExp(
+    r'^(blob|tree|commit|tag) ([0-9]+)$',
+  );
+  static final _sha1LooseRefPattern = RegExp(r'^([0-9a-f]{40})\n?$');
+  static final _sha256LooseRefPattern = RegExp(r'^([0-9a-f]{64})\n?$');
+
+  GitHashAlgorithm? _cachedHashAlgorithm;
+
   Directory get _worktreeGitDirectory => Directory('${directory.path}/.git');
 
   Future<Directory?> _resolveGitDirectory() async {
@@ -38,10 +47,10 @@ class DartGitBackend implements GitBackend {
     final gitFile = File(_worktreeGitDirectory.path);
     if (gitFile.existsSync()) {
       final content = (await gitFile.readAsString()).trim();
-      final match = RegExp(r'^gitdir:\s*(.+)$').firstMatch(content);
+      final match = _gitDirFilePattern.firstMatch(content);
       if (match == null) return null;
       final gitDirPath = match.group(1)!;
-      final resolvedPath = _isAbsolutePath(gitDirPath)
+      final resolvedPath = isAbsoluteFilePath(gitDirPath)
           ? gitDirPath
           : '${directory.path}${Platform.pathSeparator}$gitDirPath';
       final gitDir = Directory(resolvedPath);
@@ -70,7 +79,7 @@ class DartGitBackend implements GitBackend {
 
     final commonDirectoryPath = (await commonDirectoryFile.readAsString())
         .trim();
-    final resolvedPath = _isAbsolutePath(commonDirectoryPath)
+    final resolvedPath = isAbsoluteFilePath(commonDirectoryPath)
         ? commonDirectoryPath
         : '${gitDirectory.path}${Platform.pathSeparator}$commonDirectoryPath';
     return Directory(resolvedPath);
@@ -80,7 +89,7 @@ class DartGitBackend implements GitBackend {
     final configuredPath =
         objectDirectory?.path ?? Platform.environment['GIT_OBJECT_DIRECTORY'];
     if (configuredPath != null && configuredPath.isNotEmpty) {
-      final resolvedPath = _isAbsolutePath(configuredPath)
+      final resolvedPath = isAbsoluteFilePath(configuredPath)
           ? configuredPath
           : '${directory.absolute.path}${Platform.pathSeparator}'
                 '$configuredPath';
@@ -104,6 +113,7 @@ class DartGitBackend implements GitBackend {
   Future<void> initialize({
     GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
   }) async {
+    _cachedHashAlgorithm = null;
     if (await isRepository) {
       final existingAlgorithm = await this.hashAlgorithm;
       if (existingAlgorithm != hashAlgorithm) {
@@ -155,12 +165,14 @@ class DartGitBackend implements GitBackend {
 
   @override
   Future<GitHashAlgorithm> get hashAlgorithm async {
+    final cached = _cachedHashAlgorithm;
+    if (cached != null) return cached;
     final objectFormat = await getConfig('extensions.objectFormat');
     if (objectFormat == null || objectFormat.isEmpty) {
-      return GitHashAlgorithm.sha1;
+      return _cachedHashAlgorithm = GitHashAlgorithm.sha1;
     }
     try {
-      return GitHashAlgorithm.parse(objectFormat);
+      return _cachedHashAlgorithm = GitHashAlgorithm.parse(objectFormat);
     } on FormatException catch (error) {
       throw UnsupportedGitFormatException(error.message);
     }
@@ -223,6 +235,11 @@ class DartGitBackend implements GitBackend {
         : '';
     final updated = DartGitConfigDocument.setValue(original, parsedKey, value);
     await configFile.writeAsString(updated, flush: true);
+    if (parsedKey.section == 'extensions' &&
+        parsedKey.subsection == null &&
+        parsedKey.name == 'objectformat') {
+      _cachedHashAlgorithm = null;
+    }
   }
 
   @override
@@ -315,7 +332,7 @@ class DartGitBackend implements GitBackend {
       url,
     );
     await configFile.writeAsString(updated, flush: true);
-    return (await getRemote(name))!;
+    return _remoteFromConfigContent(updated, name)!;
   }
 
   @override
@@ -338,7 +355,18 @@ class DartGitBackend implements GitBackend {
         ? DartGitConfigDocument.unsetAll(original, key)
         : DartGitConfigDocument.setValue(original, key, pushUrl);
     await configFile.writeAsString(updated, flush: true);
-    return await getRemote(name) ?? GitRemote(name: name, url: null);
+    return _remoteFromConfigContent(updated, name) ??
+        GitRemote(name: name, url: null);
+  }
+
+  static GitRemote? _remoteFromConfigContent(String content, String name) {
+    final entries = DartGitConfigDocument.getSubsectionEntries(
+      content,
+      'remote',
+    );
+    final remoteEntries = entries[name];
+    if (remoteEntries == null) return null;
+    return buildRemotesFromConfig({name: remoteEntries}).single;
   }
 
   @override
@@ -546,7 +574,7 @@ class DartGitBackend implements GitBackend {
         symbolicTarget: null,
       );
     }
-    final match = RegExp(r'^ref: (.+)\n?$').firstMatch(content);
+    final match = _symbolicRefPattern.firstMatch(content);
     if (match == null) {
       throw GitReferenceFormatException(name, 'Malformed symbolic reference.');
     }
@@ -681,8 +709,11 @@ class DartGitBackend implements GitBackend {
         'Symbolic reference "$name" is not supported by this operation yet.',
       );
     }
-    final idLength = algorithm.digestLength * 2;
-    final match = RegExp('^([0-9a-f]{$idLength})\\n?\$').firstMatch(content);
+    final pattern = switch (algorithm) {
+      GitHashAlgorithm.sha1 => _sha1LooseRefPattern,
+      GitHashAlgorithm.sha256 => _sha256LooseRefPattern,
+    };
+    final match = pattern.firstMatch(content);
     if (match == null) {
       throw GitReferenceFormatException(name, 'Malformed loose reference.');
     }
@@ -755,8 +786,9 @@ class DartGitBackend implements GitBackend {
   }
 
   Stream<List<int>> _streamLooseBlob(File file, GitObjectId id) async* {
-    final digestSink = _DigestSink();
-    final hashSink = _hashFor(id.algorithm).startChunkedConversion(digestSink);
+    final digestSink = DigestSink();
+    final hashSink = hashForAlgorithm(id.algorithm)
+        .startChunkedConversion(digestSink);
     var hashClosed = false;
     final headerBytes = <int>[];
     int? expectedSize;
@@ -805,7 +837,7 @@ class DartGitBackend implements GitBackend {
               objectId: id,
             );
           }
-          final match = RegExp(r'^blob ([0-9]+)$').firstMatch(header);
+          final match = _looseBlobHeaderPattern.firstMatch(header);
           if (match == null) {
             throw GitObjectFormatException(
               'Object $id is not a blob or has an invalid header.',
@@ -870,8 +902,9 @@ class DartGitBackend implements GitBackend {
     );
     final fileSink = temporary.openWrite();
     final compressedSink = ZLibEncoder().startChunkedConversion(fileSink);
-    final digestSink = _DigestSink();
-    final hashSink = _hashFor(algorithm).startChunkedConversion(digestSink);
+    final digestSink = DigestSink();
+    final hashSink = hashForAlgorithm(algorithm)
+        .startChunkedConversion(digestSink);
     var compressedClosed = false;
     var hashClosed = false;
     var fileClosed = false;
@@ -1000,7 +1033,7 @@ class DartGitBackend implements GitBackend {
 
       late final String header;
       try {
-        header = ascii.decode(serialized.sublist(0, separator));
+        header = ascii.decode(Uint8List.sublistView(serialized, 0, separator));
       } on FormatException catch (error) {
         throw GitObjectFormatException(
           'Invalid loose object header for $id.',
@@ -1008,8 +1041,7 @@ class DartGitBackend implements GitBackend {
           objectId: id,
         );
       }
-      final match = RegExp(r'^(blob|tree|commit|tag) ([0-9]+)$')
-          .firstMatch(header);
+      final match = _looseObjectHeaderPattern.firstMatch(header);
       if (match == null) {
         throw GitObjectFormatException(
           'Invalid loose object header for $id.',
@@ -1115,7 +1147,7 @@ class DartGitBackend implements GitBackend {
           'Alternate object directory path contains a NUL byte.',
         );
       }
-      final resolvedPath = _isAbsolutePath(path)
+      final resolvedPath = isAbsoluteFilePath(path)
           ? path
           : '${objectsDirectory.path}${Platform.pathSeparator}$path';
       final alternate = Directory(resolvedPath).absolute;
@@ -1177,12 +1209,6 @@ class DartGitBackend implements GitBackend {
     throw const GitOperationNotSupportedException('garbage collection');
   }
 
-  static bool _isAbsolutePath(String path) =>
-      path.startsWith(Platform.pathSeparator) ||
-      (Platform.isWindows &&
-          (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
-              path.startsWith(r'\\')));
-
   static GitObjectType _parseType(String value) =>
       GitObjectType.values.firstWhere((type) => type.name == value);
 
@@ -1194,19 +1220,4 @@ class DartGitBackend implements GitBackend {
       );
     }
   }
-
-  static Hash _hashFor(GitHashAlgorithm algorithm) => switch (algorithm) {
-    GitHashAlgorithm.sha1 => sha1,
-    GitHashAlgorithm.sha256 => sha256,
-  };
-}
-
-final class _DigestSink implements Sink<Digest> {
-  Digest? value;
-
-  @override
-  void add(Digest value) => this.value = value;
-
-  @override
-  void close() {}
 }

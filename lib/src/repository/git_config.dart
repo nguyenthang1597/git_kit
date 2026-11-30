@@ -71,34 +71,15 @@ class DartGitConfigDocument {
   }
 
   static List<String> getValues(String content, GitConfigKey key) {
-    String? section;
-    String? subsection;
+    final tracker = _ConfigSectionTracker();
     final values = <String>[];
 
     for (final line in content.split('\n')) {
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        section = parsedSection.$1;
-        subsection = parsedSection.$2;
-        continue;
-      }
-      if (line.trimLeft().startsWith('[')) {
-        section = null;
-        subsection = null;
-        continue;
-      }
-
-      if (section == null) continue;
+      if (tracker.update(line) || !tracker.hasSection) continue;
       final assignment = _parseAssignment(line);
-      if (assignment == null ||
-          !key.matches(
-            section: section,
-            subsection: subsection,
-            name: assignment.$1,
-          )) {
-        continue;
+      if (assignment != null && tracker.matchesKey(key, assignment.$1)) {
+        values.add(_parseValue(assignment.$2));
       }
-      values.add(_parseValue(assignment.$2));
     }
 
     return values;
@@ -111,24 +92,13 @@ class DartGitConfigDocument {
     String section,
   ) {
     final targetSection = section.toLowerCase();
-    String? currentSection;
-    String? currentSubsection;
+    final tracker = _ConfigSectionTracker();
     final entriesBySubsection = <String, Map<String, List<String>>>{};
 
     for (final line in content.split('\n')) {
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        currentSection = parsedSection.$1;
-        currentSubsection = parsedSection.$2;
-        continue;
-      }
-      if (line.trimLeft().startsWith('[')) {
-        currentSection = null;
-        currentSubsection = null;
-        continue;
-      }
-
-      if (currentSection != targetSection || currentSubsection == null) {
+      if (tracker.update(line)) continue;
+      final currentSubsection = tracker.subsection;
+      if (tracker.section != targetSection || currentSubsection == null) {
         continue;
       }
       final assignment = _parseAssignment(line);
@@ -150,34 +120,17 @@ class DartGitConfigDocument {
       throw ArgumentError.value(value, 'value', 'Cannot contain NUL');
     }
 
-    final lines = _splitLines(content);
-    var section = '';
-    String? subsection;
+    final tracker = _ConfigSectionTracker();
     var replaced = false;
     final output = <String>[];
 
-    for (final line in lines) {
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        section = parsedSection.$1;
-        subsection = parsedSection.$2;
+    for (final line in _splitLines(content)) {
+      if (tracker.update(line)) {
         output.add(line);
         continue;
       }
-      if (line.trimLeft().startsWith('[')) {
-        section = '';
-        subsection = null;
-        output.add(line);
-        continue;
-      }
-
-      final assignment = section.isEmpty ? null : _parseAssignment(line);
-      if (assignment != null &&
-          key.matches(
-            section: section,
-            subsection: subsection,
-            name: assignment.$1,
-          )) {
+      final assignment = tracker.hasSection ? _parseAssignment(line) : null;
+      if (assignment != null && tracker.matchesKey(key, assignment.$1)) {
         if (!replaced) {
           output.add('\t${key.name} = ${_quote(value)}');
           replaced = true;
@@ -205,33 +158,16 @@ class DartGitConfigDocument {
   }
 
   static String unsetAll(String content, GitConfigKey key) {
-    final lines = _splitLines(content);
-    var section = '';
-    String? subsection;
+    final tracker = _ConfigSectionTracker();
     final output = <String>[];
 
-    for (final line in lines) {
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        section = parsedSection.$1;
-        subsection = parsedSection.$2;
+    for (final line in _splitLines(content)) {
+      if (tracker.update(line)) {
         output.add(line);
         continue;
       }
-      if (line.trimLeft().startsWith('[')) {
-        section = '';
-        subsection = null;
-        output.add(line);
-        continue;
-      }
-
-      final assignment = section.isEmpty ? null : _parseAssignment(line);
-      if (assignment != null &&
-          key.matches(
-            section: section,
-            subsection: subsection,
-            name: assignment.$1,
-          )) {
+      final assignment = tracker.hasSection ? _parseAssignment(line) : null;
+      if (assignment != null && tracker.matchesKey(key, assignment.$1)) {
         continue;
       }
       output.add(line);
@@ -246,24 +182,14 @@ class DartGitConfigDocument {
     String? subsection,
   ) {
     final targetSection = section.toLowerCase();
-    final lines = _splitLines(content);
-    var skipping = false;
+    final tracker = _ConfigSectionTracker();
     final output = <String>[];
 
-    for (final line in lines) {
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        skipping =
-            parsedSection.$1 == targetSection && parsedSection.$2 == subsection;
-        if (!skipping) output.add(line);
-        continue;
-      }
-      if (line.trimLeft().startsWith('[')) {
-        skipping = false;
+    for (final line in _splitLines(content)) {
+      tracker.update(line);
+      if (!tracker.matchesSection(targetSection, subsection)) {
         output.add(line);
-        continue;
       }
-      if (!skipping) output.add(line);
     }
 
     while (output.isNotEmpty && output.last.trim().isEmpty) {
@@ -283,24 +209,14 @@ class DartGitConfigDocument {
     GitConfigKey key,
     String formattedAssignment,
   ) {
-    var inTargetSection = false;
+    final tracker = _ConfigSectionTracker();
     var lastInsertIndex = -1;
 
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index];
-      final parsedSection = _parseSection(line);
-      if (parsedSection != null) {
-        inTargetSection =
-            parsedSection.$1 == key.section &&
-            parsedSection.$2 == key.subsection;
-        if (inTargetSection) lastInsertIndex = index + 1;
-        continue;
-      }
-      if (line.trimLeft().startsWith('[')) {
-        inTargetSection = false;
-        continue;
-      }
-      if (inTargetSection && line.trim().isNotEmpty) {
+      final changedSection = tracker.update(line);
+      final inTarget = tracker.matchesSection(key.section, key.subsection);
+      if (inTarget && (changedSection || line.trim().isNotEmpty)) {
         lastInsertIndex = index + 1;
       }
     }
@@ -422,4 +338,37 @@ class DartGitConfigDocument {
 
   static bool _isWhitespace(String character) =>
       character == ' ' || character == '\t';
+}
+
+final class _ConfigSectionTracker {
+  String? section;
+  String? subsection;
+
+  bool get hasSection => section != null;
+
+  bool update(String line) {
+    final parsedSection = DartGitConfigDocument._parseSection(line);
+    if (parsedSection != null) {
+      section = parsedSection.$1;
+      subsection = parsedSection.$2;
+      return true;
+    }
+    if (line.trimLeft().startsWith('[')) {
+      section = null;
+      subsection = null;
+      return true;
+    }
+    return false;
+  }
+
+  bool matchesSection(String targetSection, String? targetSubsection) =>
+      section == targetSection && subsection == targetSubsection;
+
+  bool matchesKey(GitConfigKey key, String assignmentName) =>
+      section != null &&
+      key.matches(
+        section: section!,
+        subsection: subsection,
+        name: assignmentName,
+      );
 }

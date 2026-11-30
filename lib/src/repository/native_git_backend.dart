@@ -11,6 +11,7 @@ import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 import 'package:dart_git/src/repository/git_remote.dart';
@@ -21,11 +22,12 @@ class NativeGitBackend implements GitBackend {
   new({required this.directory});
 
   final Directory directory;
+  GitHashAlgorithm? _cachedHashAlgorithm;
 
   Future<File> _indexFile() async {
     final result = await _runGit(['rev-parse', '--git-path', 'index']);
     final path = (result.stdout as String).trim();
-    final resolvedPath = _isAbsolutePath(path)
+    final resolvedPath = isAbsoluteFilePath(path)
         ? path
         : '${directory.path}${Platform.pathSeparator}$path';
     return File(resolvedPath);
@@ -55,6 +57,7 @@ class NativeGitBackend implements GitBackend {
   Future<void> initialize({
     GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
   }) async {
+    _cachedHashAlgorithm = null;
     await directory.create(recursive: true);
     await _runGit([
       'init',
@@ -65,9 +68,13 @@ class NativeGitBackend implements GitBackend {
 
   @override
   Future<GitHashAlgorithm> get hashAlgorithm async {
+    final cached = _cachedHashAlgorithm;
+    if (cached != null) return cached;
     final result = await _runGit(['rev-parse', '--show-object-format']);
     try {
-      return GitHashAlgorithm.parse((result.stdout as String).trim());
+      return _cachedHashAlgorithm = GitHashAlgorithm.parse(
+        (result.stdout as String).trim(),
+      );
     } on FormatException catch (error) {
       throw UnsupportedGitFormatException(error.message);
     }
@@ -124,9 +131,15 @@ class NativeGitBackend implements GitBackend {
       'config',
       '--local',
       '--replace-all',
+      '--',
       parsedKey.canonicalName,
       value,
     ]);
+    if (parsedKey.section == 'extensions' &&
+        parsedKey.subsection == null &&
+        parsedKey.name == 'objectformat') {
+      _cachedHashAlgorithm = null;
+    }
   }
 
   @override
@@ -221,7 +234,12 @@ class NativeGitBackend implements GitBackend {
         refspec,
       ]);
     }
-    return (await getRemote(name))!;
+    return GitRemote(
+      name: name,
+      url: url,
+      pushUrl: pushUrl,
+      fetchRefspecs: refspecs,
+    );
   }
 
   @override
@@ -642,11 +660,7 @@ class NativeGitBackend implements GitBackend {
       );
     }
     final content = bytes.sublist(lineEnd + 1, lineEnd + 1 + size);
-    final serialized = <int>[
-      ...ascii.encode('${type.name} $size\x00'),
-      ...content,
-    ];
-    if (GitObjectId.hash(serialized, algorithm: id.algorithm) != id) {
+    if (hashGitObjectContent(type, content, algorithm: id.algorithm) != id) {
       throw GitObjectFormatException(
         'Object hash does not match $id.',
         objectId: id,
@@ -862,12 +876,6 @@ class NativeGitBackend implements GitBackend {
     }
     return result;
   }
-
-  static bool _isAbsolutePath(String path) =>
-      path.startsWith(Platform.pathSeparator) ||
-      (Platform.isWindows &&
-          (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
-              path.startsWith(r'\\')));
 
   static Uint8List _bytes(Object? value) =>
       Uint8List.fromList(value! as List<int>);

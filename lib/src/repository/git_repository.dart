@@ -18,9 +18,12 @@ import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_diff.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_ignore.dart';
+import 'package:dart_git/src/repository/git_io_utils.dart';
 import 'package:dart_git/src/repository/git_merge.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
+import 'package:dart_git/src/repository/git_patch.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
 import 'package:dart_git/src/repository/git_remote.dart';
 import 'package:dart_git/src/repository/git_remote_config.dart';
@@ -71,6 +74,12 @@ class GitRepository {
     throw GitRepositoryNotFoundException(directory.path);
   }
 
+  static final _windowsDrivePrefixPattern = RegExp('^[A-Za-z]:');
+  static final _gitDirFilePattern = RegExp(
+    r'^gitdir:\s*(.+?)\s*$',
+    multiLine: true,
+  );
+
   final GitBackend backend;
   final Directory directory;
 
@@ -117,10 +126,11 @@ class GitRepository {
         fileModeEnabled,
         ignoreRules,
         trackedPaths,
+        trackedParentDirectories(trackedPaths),
       );
     } else if (type == FileSystemEntityType.file ||
         type == FileSystemEntityType.link) {
-      if (!_isIgnored(relativePath, false, ignoreRules) ||
+      if (!isPathIgnored(relativePath, ignoreRules, isDirectory: false) ||
           trackedPaths.contains(relativePath)) {
         stagedEntries[relativePath] = await _stageFile(
           absolutePath,
@@ -181,6 +191,7 @@ class GitRepository {
       fileModeEnabled,
       ignoreRules,
       trackedPaths,
+      trackedParentDirectories(trackedPaths),
       hashAlgorithm,
     );
 
@@ -295,6 +306,7 @@ class GitRepository {
       await _fileModeEnabled(),
       await _loadIgnoreRules(),
       trackedPaths,
+      trackedParentDirectories(trackedPaths),
       await backend.hashAlgorithm,
     );
     final comparedEntries = <String, GitIndexEntry>{
@@ -515,7 +527,7 @@ class GitRepository {
   /// changed. [reverse] applies the opposite direction.
   Future<void> applyPatch(String patch, {bool reverse = false}) async {
     await _requireWorktree();
-    final patchFiles = _parsePatch(patch);
+    final patchFiles = parseUnifiedPatch(patch);
     final applications = <_PatchApplication>[];
     final paths = <String>{};
     for (final patchFile in patchFiles) {
@@ -542,7 +554,7 @@ class GitRepository {
         }
       } else {
         if (type != FileSystemEntityType.file ||
-            !_bytesEqual(
+            !bytesEqual(
               await File(absolutePath).readAsBytes(),
               expectedContent,
             )) {
@@ -1237,8 +1249,9 @@ class GitRepository {
     Map<String, GitIndexEntry> indexedEntries,
     Map<String, _WorkingTreeEntry> worktreeEntries,
     bool fileModeEnabled,
-    List<_IgnoreRule> ignoreRules,
+    List<GitIgnoreRule> ignoreRules,
     Set<String> trackedPaths,
+    Set<String> trackedDirectories,
     GitHashAlgorithm hashAlgorithm,
   ) async {
     await for (final entity in Directory(
@@ -1251,6 +1264,10 @@ class GitRepository {
           : '$relativeDirectory/$name';
       final type = FileSystemEntity.typeSync(entity.path, followLinks: false);
       if (type == FileSystemEntityType.directory) {
+        if (isPathIgnored(path, ignoreRules, isDirectory: true) &&
+            !trackedDirectories.contains(path)) {
+          continue;
+        }
         await _collectWorktreeEntries(
           entity.path,
           path,
@@ -1259,11 +1276,12 @@ class GitRepository {
           fileModeEnabled,
           [...ignoreRules, ..._readIgnoreRules(path)],
           trackedPaths,
+          trackedDirectories,
           hashAlgorithm,
         );
       } else if (type == FileSystemEntityType.file ||
           type == FileSystemEntityType.link) {
-        if (!_isIgnored(path, false, ignoreRules) ||
+        if (!isPathIgnored(path, ignoreRules, isDirectory: false) ||
             trackedPaths.contains(path)) {
           final isLink = type == FileSystemEntityType.link;
           final content = isLink
@@ -1366,16 +1384,17 @@ class GitRepository {
   Future<Map<GitObjectId, int>> _ancestorDistances(
     GitObjectId startCommitId,
   ) async {
-    final distances = <GitObjectId, int>{};
-    final pending = <(GitObjectId, int)>[(startCommitId, 0)];
+    final distances = <GitObjectId, int>{startCommitId: 0};
+    final pending = <GitObjectId>[startCommitId];
     for (var index = 0; index < pending.length; index++) {
-      final (commitId, distance) = pending[index];
-      final knownDistance = distances[commitId];
-      if (knownDistance != null && knownDistance <= distance) continue;
-      distances[commitId] = distance;
+      final commitId = pending[index];
+      final nextDistance = distances[commitId]! + 1;
       final commit = await requireCommit(commitId);
       for (final parentId in commit.parentIds) {
-        pending.add((parentId, distance + 1));
+        if (!distances.containsKey(parentId)) {
+          distances[parentId] = nextDistance;
+          pending.add(parentId);
+        }
       }
     }
     return distances;
@@ -1460,150 +1479,6 @@ class GitRepository {
     return GitDiff(entries: differences);
   }
 
-  List<_ParsedPatchFile> _parsePatch(String patch) {
-    if (patch.isEmpty) return [];
-    final lines = patch.split('\n');
-    final files = <_ParsedPatchFile>[];
-    var cursor = 0;
-    while (cursor < lines.length) {
-      if (lines[cursor].isEmpty && cursor == lines.length - 1) break;
-      if (!lines[cursor].startsWith('--- ')) {
-        throw const FormatException('Expected a unified patch file header.');
-      }
-      final oldPath = _parsePatchPath(lines[cursor++].substring(4), 'a/');
-      if (cursor >= lines.length || !lines[cursor].startsWith('+++ ')) {
-        throw const FormatException(
-          'Missing unified patch destination header.',
-        );
-      }
-      final newPath = _parsePatchPath(lines[cursor++].substring(4), 'b/');
-      if (oldPath != null && newPath != null && oldPath != newPath) {
-        throw const FormatException('Rename patches are not supported.');
-      }
-      if (oldPath == null && newPath == null) {
-        throw const FormatException('Patch entry has no file path.');
-      }
-      final targetPath = oldPath ?? newPath!;
-      if (targetPath.contains('\r') || targetPath.contains('\t')) {
-        throw const FormatException(
-          'Patch paths cannot contain control characters.',
-        );
-      }
-
-      if (cursor >= lines.length) {
-        throw const FormatException('Missing unified patch hunk.');
-      }
-      final hunkMatch = RegExp(r'^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$')
-          .firstMatch(lines[cursor++]);
-      if (hunkMatch == null) {
-        throw const FormatException('Unsupported unified patch hunk header.');
-      }
-      final oldStart = int.parse(hunkMatch.group(1)!);
-      final oldCount = int.parse(hunkMatch.group(2)!);
-      final newStart = int.parse(hunkMatch.group(3)!);
-      final newCount = int.parse(hunkMatch.group(4)!);
-      if (oldStart != (oldCount == 0 ? 0 : 1) ||
-          newStart != (newCount == 0 ? 0 : 1)) {
-        throw const FormatException(
-          'Only full-file replacement hunks are supported.',
-        );
-      }
-      final oldLines = <String>[];
-      final newLines = <String>[];
-      var oldHasFinalNewline = true;
-      var newHasFinalNewline = true;
-      String? previousPrefix;
-
-      while (cursor < lines.length) {
-        final line = lines[cursor];
-        if (line == r'\ No newline at end of file') {
-          cursor++;
-          switch (previousPrefix) {
-            case '-':
-              oldHasFinalNewline = false;
-            case '+':
-              newHasFinalNewline = false;
-            case ' ':
-              oldHasFinalNewline = false;
-              newHasFinalNewline = false;
-            default:
-              throw const FormatException('Misplaced no-newline marker.');
-          }
-          continue;
-        }
-        if (oldLines.length == oldCount && newLines.length == newCount) break;
-        cursor++;
-        if (line.isEmpty) {
-          throw const FormatException('Invalid unified patch line.');
-        }
-        final prefix = line[0];
-        final content = line.substring(1);
-        switch (prefix) {
-          case '-':
-            oldLines.add(content);
-          case '+':
-            newLines.add(content);
-          case ' ':
-            oldLines.add(content);
-            newLines.add(content);
-          default:
-            throw const FormatException('Unsupported unified patch line.');
-        }
-        previousPrefix = prefix;
-        if (oldLines.length > oldCount || newLines.length > newCount) {
-          throw const FormatException('Patch hunk exceeds its declared size.');
-        }
-      }
-      if (oldLines.length != oldCount || newLines.length != newCount) {
-        throw const FormatException('Patch hunk is truncated.');
-      }
-      if (cursor < lines.length && lines[cursor].startsWith('@@ ')) {
-        throw const FormatException(
-          'Multiple hunks per file are not supported.',
-        );
-      }
-      final oldContent = oldPath == null
-          ? null
-          : _encodePatchLines(oldLines, oldHasFinalNewline);
-      final newContent = newPath == null
-          ? null
-          : _encodePatchLines(newLines, newHasFinalNewline);
-      files.add(
-        _ParsedPatchFile(
-          oldPath: oldPath,
-          newPath: newPath,
-          oldContent: oldContent,
-          newContent: newContent,
-        ),
-      );
-    }
-    return files;
-  }
-
-  static String? _parsePatchPath(String value, String prefix) {
-    if (value == '/dev/null') return null;
-    if (!value.startsWith(prefix)) {
-      throw const FormatException('Unsupported unified patch path header.');
-    }
-    final path = value.substring(prefix.length);
-    if (path.isEmpty) throw const FormatException('Patch path is empty.');
-    return path;
-  }
-
-  static List<int> _encodePatchLines(List<String> lines, bool hasFinalNewline) {
-    if (lines.isEmpty) return [];
-    final text = lines.join('\n') + (hasFinalNewline ? '\n' : '');
-    return utf8.encode(text);
-  }
-
-  static bool _bytesEqual(List<int> left, List<int> right) {
-    if (left.length != right.length) return false;
-    for (var index = 0; index < left.length; index++) {
-      if (left[index] != right[index]) return false;
-    }
-    return true;
-  }
-
   static bool _containsNul(List<int> content) => content.contains(0);
 
   static Map<String, String> _detectStagedRenames(
@@ -1611,23 +1486,26 @@ class GitRepository {
     Map<String, GitIndexEntry> headEntries,
     Map<String, GitIndexEntry> indexedEntries,
   ) {
-    final deleted = changes.entries
-        .where((entry) => entry.value == GitStatusChange.deleted)
-        .map((entry) => entry.key)
-        .toList();
-    final added = changes.entries
-        .where((entry) => entry.value == GitStatusChange.added)
-        .map((entry) => entry.key)
-        .toList();
+    final deletedByKey = <(GitObjectId, GitFileMode), List<String>>{};
+    final added = <String>[];
+    for (final entry in changes.entries) {
+      if (entry.value == GitStatusChange.deleted) {
+        final oldEntry = headEntries[entry.key]!;
+        deletedByKey
+            .putIfAbsent((oldEntry.objectId, oldEntry.mode), () => <String>[])
+            .add(entry.key);
+      } else if (entry.value == GitStatusChange.added) {
+        added.add(entry.key);
+      }
+    }
+
     final matches = <String, String>{};
     for (final newPath in added) {
       final newEntry = indexedEntries[newPath]!;
-      final candidates = deleted.where((oldPath) {
-        final oldEntry = headEntries[oldPath]!;
-        return oldEntry.objectId == newEntry.objectId &&
-            oldEntry.mode == newEntry.mode;
-      }).toList();
-      if (candidates.length == 1) matches[newPath] = candidates.single;
+      final candidates = deletedByKey[(newEntry.objectId, newEntry.mode)];
+      if (candidates != null && candidates.length == 1) {
+        matches[newPath] = candidates.single;
+      }
     }
 
     final oldPathCounts = <String, int>{};
@@ -1668,7 +1546,8 @@ class GitRepository {
     if (normalized.isEmpty ||
         normalized.startsWith('/') ||
         normalized.contains('\x00') ||
-        (Platform.isWindows && RegExp('^[A-Za-z]:').hasMatch(normalized)) ||
+        (Platform.isWindows &&
+            _windowsDrivePrefixPattern.hasMatch(normalized)) ||
         components.any(
           (component) =>
               component.isEmpty ||
@@ -1715,13 +1594,18 @@ class GitRepository {
     Map<String, GitIndexEntry> existingEntries,
     Map<String, GitIndexEntry> stagedEntries,
     bool fileModeEnabled,
-    List<_IgnoreRule> ignoreRules,
+    List<GitIgnoreRule> ignoreRules,
     Set<String> trackedPaths,
+    Set<String> trackedDirectories,
   ) async {
     if (existingEntries[relativeDirectory]?.mode == GitFileMode.gitlink) {
       throw UnsupportedGitFormatException(
         'Staging submodules is not supported: $relativeDirectory',
       );
+    }
+    if (isPathIgnored(relativeDirectory, ignoreRules, isDirectory: true) &&
+        !trackedDirectories.contains(relativeDirectory)) {
+      return;
     }
     await for (final entity in Directory(
       absoluteDirectory,
@@ -1739,10 +1623,11 @@ class GitRepository {
           fileModeEnabled,
           [...ignoreRules, ..._readIgnoreRules(relativePath)],
           trackedPaths,
+          trackedDirectories,
         );
       } else if (type == FileSystemEntityType.file ||
           type == FileSystemEntityType.link) {
-        if (!_isIgnored(relativePath, false, ignoreRules) ||
+        if (!isPathIgnored(relativePath, ignoreRules, isDirectory: false) ||
             trackedPaths.contains(relativePath)) {
           stagedEntries[relativePath] = await _stageFile(
             entity.path,
@@ -1793,15 +1678,15 @@ class GitRepository {
     );
   }
 
-  Future<List<_IgnoreRule>> _loadIgnoreRules({
+  Future<List<GitIgnoreRule>> _loadIgnoreRules({
     String relativePath = '',
     bool includeTargetDirectory = false,
   }) async {
-    final rules = <_IgnoreRule>[];
+    final rules = <GitIgnoreRule>[];
     final gitDirectory = await _gitDirectoryPath();
     if (gitDirectory != null) {
       rules.addAll(
-        _readIgnoreFile(
+        readIgnoreFile(
           '$gitDirectory${Platform.pathSeparator}info'
               '${Platform.pathSeparator}exclude',
           '',
@@ -1816,9 +1701,10 @@ class GitRepository {
     final directoryCount = includeTargetDirectory
         ? components.length
         : components.length - 1;
-    for (var index = 1; index <= directoryCount; index++) {
-      final path = components.take(index).join('/');
-      if (path.isNotEmpty) rules.addAll(_readIgnoreRules(path));
+    var prefix = '';
+    for (var index = 0; index < directoryCount; index++) {
+      prefix = index == 0 ? components[index] : '$prefix/${components[index]}';
+      if (prefix.isNotEmpty) rules.addAll(_readIgnoreRules(prefix));
     }
     return rules;
   }
@@ -1829,56 +1715,20 @@ class GitRepository {
     final markerFile = File(marker);
     if (!markerFile.existsSync()) return null;
     final contents = await markerFile.readAsString();
-    final match = RegExp(
-      r'^gitdir:\s*(.+?)\s*$',
-      multiLine: true,
-    ).firstMatch(contents);
+    final match = _gitDirFilePattern.firstMatch(contents);
     if (match == null) return null;
     final gitDirectoryPath = match.group(1)!;
-    final isAbsolute = Platform.isWindows
-        ? RegExp(r'^[A-Za-z]:[\\/]').hasMatch(gitDirectoryPath) ||
-              gitDirectoryPath.startsWith(r'\\\\')
-        : gitDirectoryPath.startsWith('/');
-    return isAbsolute
+    return isAbsoluteFilePath(gitDirectoryPath)
         ? gitDirectoryPath
         : Directory(directory.path).uri.resolve(gitDirectoryPath).toFilePath();
   }
 
-  List<_IgnoreRule> _readIgnoreRules(String relativeDirectory) {
+  List<GitIgnoreRule> _readIgnoreRules(String relativeDirectory) {
     final path = relativeDirectory.isEmpty
         ? '${directory.path}${Platform.pathSeparator}.gitignore'
         : '${_absoluteWorktreePath(relativeDirectory)}'
               '${Platform.pathSeparator}.gitignore';
-    return _readIgnoreFile(path, relativeDirectory);
-  }
-
-  List<_IgnoreRule> _readIgnoreFile(String path, String baseDirectory) {
-    final file = File(path);
-    if (!file.existsSync()) return [];
-    final lines = file.readAsLinesSync();
-    final rules = <_IgnoreRule>[];
-    for (var index = 0; index < lines.length; index++) {
-      final rule = _IgnoreRule.parse(lines[index], baseDirectory);
-      if (rule != null) rules.add(rule);
-    }
-    return rules;
-  }
-
-  bool _isIgnored(String path, bool isDirectory, List<_IgnoreRule> rules) {
-    final components = path.split('/');
-    var ignored = false;
-    for (var index = 0; index < components.length; index++) {
-      final candidate = components.take(index + 1).join('/');
-      final candidateIsDirectory = index < components.length - 1 || isDirectory;
-      ignored = false;
-      for (final rule in rules) {
-        if (rule.matches(candidate, candidateIsDirectory)) {
-          ignored = !rule.negated;
-        }
-      }
-      if (ignored) return true;
-    }
-    return false;
+    return readIgnoreFile(path, relativeDirectory);
   }
 
   Future<void> _setCheckoutFileMode(String path, GitFileMode mode) async {
@@ -2046,20 +1896,6 @@ class GitRepository {
   }
 }
 
-class _ParsedPatchFile {
-  const new({
-    required this.oldPath,
-    required this.newPath,
-    required this.oldContent,
-    required this.newContent,
-  });
-
-  final List<int>? newContent;
-  final String? newPath;
-  final List<int>? oldContent;
-  final String? oldPath;
-}
-
 class _PatchApplication {
   const new({required this.path, required this.content});
 
@@ -2087,106 +1923,4 @@ class _CheckoutFile {
   final GitBlob blob;
   final GitIndexEntry entry;
   final String? linkTarget;
-}
-
-class _IgnoreRule {
-  const new({
-    required this.baseDirectory,
-    required this.negated,
-    required this.directoryOnly,
-    required this.anchored,
-    required this.hasSlash,
-    required this.pattern,
-  });
-
-  final String baseDirectory;
-  final bool negated;
-  final bool directoryOnly;
-  final bool anchored;
-  final bool hasSlash;
-  final RegExp pattern;
-
-  static _IgnoreRule? parse(String line, String baseDirectory) {
-    var value = line.trimRight();
-    if (value.isEmpty || (value.startsWith('#') && !value.startsWith(r'\#'))) {
-      return null;
-    }
-
-    var negated = false;
-    if (value.startsWith(r'\!')) {
-      value = value.substring(1);
-    } else if (value.startsWith('!')) {
-      negated = true;
-      value = value.substring(1);
-    }
-    if (value.isEmpty) return null;
-
-    final directoryOnly = value.endsWith('/') && !value.endsWith(r'\/');
-    if (directoryOnly) value = value.substring(0, value.length - 1);
-    final anchored = value.startsWith('/');
-    if (anchored) value = value.substring(1);
-    if (value.isEmpty) return null;
-
-    final hasSlash = value.contains('/');
-    return _IgnoreRule(
-      baseDirectory: baseDirectory,
-      negated: negated,
-      directoryOnly: directoryOnly,
-      anchored: anchored,
-      hasSlash: hasSlash,
-      pattern: RegExp('^${_globToRegExp(value)}\$'),
-    );
-  }
-
-  bool matches(String path, bool isDirectory) {
-    if (directoryOnly && !isDirectory) return false;
-    final relativePath = baseDirectory.isEmpty
-        ? path
-        : path.startsWith('$baseDirectory/')
-        ? path.substring(baseDirectory.length + 1)
-        : '';
-    if (relativePath.isEmpty) return false;
-    if (anchored || hasSlash) return pattern.hasMatch(relativePath);
-    return relativePath.split('/').any(pattern.hasMatch);
-  }
-
-  static String _globToRegExp(String glob) {
-    final result = StringBuffer();
-    for (var index = 0; index < glob.length; index++) {
-      final character = glob[index];
-      if (character == r'\' && index + 1 < glob.length) {
-        result.write(RegExp.escape(glob[++index]));
-      } else if (character == '*') {
-        final doubleStar = index + 1 < glob.length && glob[index + 1] == '*';
-        if (doubleStar) {
-          index++;
-          final followedBySlash =
-              index + 1 < glob.length && glob[index + 1] == '/';
-          if (followedBySlash) {
-            index++;
-            result.write('(?:.*/)?');
-          } else {
-            result.write('.*');
-          }
-        } else {
-          result.write('[^/]*');
-        }
-      } else if (character == '?') {
-        result.write('[^/]');
-      } else if (character == '[') {
-        final end = glob.indexOf(']', index + 1);
-        if (end < 0) {
-          result.write(r'\[');
-        } else {
-          var contents = glob.substring(index + 1, end);
-          if (contents.startsWith('!')) contents = '^${contents.substring(1)}';
-          result.write('[$contents]');
-          index = end;
-        }
-      } else {
-        result.write(RegExp.escape(character));
-      }
-    }
-    return result.toString();
-  }
 }
