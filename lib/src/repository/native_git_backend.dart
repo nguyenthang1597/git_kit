@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -403,6 +404,133 @@ class NativeGitBackend implements GitBackend {
       );
     }
     return GitStoredObject(id: id, type: type, content: content);
+  }
+
+  @override
+  Stream<List<int>> readBlobStream(GitObjectId id) async* {
+    _requireSha1(id);
+    const argumentsPrefix = ['cat-file', 'blob'];
+    final arguments = [...argumentsPrefix, id.hex];
+    late final Process process;
+    try {
+      process = await Process.start(
+        'git',
+        arguments,
+        workingDirectory: directory.path,
+      );
+    } on ProcessException catch (error) {
+      throw GitProcessException(
+        arguments: arguments,
+        exitCode: error.errorCode,
+        stderr: '',
+        cause: error,
+      );
+    }
+
+    final stderrFuture = process.stderr.transform(utf8.decoder).join();
+    var completed = false;
+    try {
+      await process.stdin.close();
+      await for (final chunk in process.stdout) {
+        if (chunk.isNotEmpty) yield chunk;
+      }
+      final stderr = await stderrFuture;
+      final exitCode = await process.exitCode;
+      completed = true;
+      if (exitCode != 0) {
+        throw GitProcessException(
+          arguments: arguments,
+          exitCode: exitCode,
+          stderr: stderr,
+        );
+      }
+    } finally {
+      if (!completed) {
+        process.kill();
+        await process.exitCode;
+        await stderrFuture;
+      }
+    }
+  }
+
+  @override
+  Future<GitObjectId> writeBlobStream(
+    Stream<List<int>> content, {
+    required int size,
+  }) async {
+    if (size < 0) throw ArgumentError.value(size, 'size');
+    const arguments = ['hash-object', '-w', '-t', 'blob', '--stdin'];
+    late final Process process;
+    try {
+      process = await Process.start(
+        'git',
+        arguments,
+        workingDirectory: directory.path,
+      );
+    } on ProcessException catch (error) {
+      throw GitProcessException(
+        arguments: arguments,
+        exitCode: error.errorCode,
+        stderr: '',
+        cause: error,
+      );
+    }
+
+    final stdoutFuture = process.stdout.transform(utf8.decoder).join();
+    final stderrFuture = process.stderr.transform(utf8.decoder).join();
+    var bytesWritten = 0;
+    var completed = false;
+
+    Stream<List<int>> validatedContent() async* {
+      await for (final chunk in content) {
+        if (chunk.length > size - bytesWritten) {
+          throw ArgumentError.value(
+            size,
+            'size',
+            'Content stream emitted more than the declared size.',
+          );
+        }
+        bytesWritten += chunk.length;
+        yield chunk;
+      }
+      if (bytesWritten != size) {
+        throw ArgumentError.value(
+          size,
+          'size',
+          'Content stream emitted $bytesWritten bytes.',
+        );
+      }
+    }
+
+    try {
+      await process.stdin.addStream(validatedContent());
+      await process.stdin.close();
+      final output = await stdoutFuture;
+      final stderr = await stderrFuture;
+      final exitCode = await process.exitCode;
+      completed = true;
+      if (exitCode != 0) {
+        throw GitProcessException(
+          arguments: arguments,
+          exitCode: exitCode,
+          stderr: stderr,
+        );
+      }
+      return GitObjectId.parse(output.trim());
+    } on Object catch (_) {
+      if (!completed) {
+        process.kill();
+        try {
+          await process.stdin.close();
+        } on Object {
+          // The process may already have closed its input pipe.
+        }
+        await process.exitCode;
+        await stdoutFuture;
+        await stderrFuture;
+      }
+      rethrow;
+    }
   }
 
   @override

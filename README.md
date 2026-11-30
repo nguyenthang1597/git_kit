@@ -10,6 +10,7 @@ installed native `git` executable.
 - Initialize and open SHA-1 repositories.
 - Write and read loose Git objects using interchangeable backends.
 - Read packed objects in pure Dart, including base objects and OFS/REF deltas.
+- Stream blob content into and out of a repository.
 - List, create, and delete branches and lightweight or annotated tags.
 - Use native Git when available, or store objects using Dart filesystem and zlib
   APIs without a Git executable.
@@ -206,8 +207,12 @@ Git configuration.
 
 Both backends currently support SHA-1 repositories. The pure-Dart backend reads
 version 2 pack indexes and version 2/3 packfiles, including OFS_DELTA and
-REF_DELTA resolution; pack files and expanded object contents are loaded fully
-into memory. `repack()` delegates to `git repack -a -d`, and
+REF_DELTA resolution. Pack reads still load packfiles and expanded objects fully
+into memory. `readBlobStream()` streams loose blobs from the primary or alternate
+object directories and verifies their hash when fully consumed; packed blobs use
+the buffered reader fallback. `writeBlobStream()` incrementally hashes and
+compresses a loose blob. The native backend streams blob data through Git
+subprocess pipes. `repack()` delegates to `git repack -a -d`, and
 `garbageCollect()` delegates to `git gc`; both throw
 `GitOperationNotSupportedException` with the pure-Dart backend. Garbage
 collection follows Git's normal behavior and may eventually prune unreachable

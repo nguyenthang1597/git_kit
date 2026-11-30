@@ -643,6 +643,22 @@ class GitRepository {
   /// Reads an object by ID, or returns `null` if it is absent.
   Future<GitStoredObject?> readObject(GitObjectId id) => backend.readObject(id);
 
+  /// Streams the raw content of a blob without constructing a [GitBlob].
+  ///
+  /// The stream throws if [id] is missing or identifies a non-blob object.
+  /// Fully consume a pure-Dart stream to verify the stored object's hash; the
+  /// native backend delegates integrity behavior to Git.
+  Stream<List<int>> readBlobStream(GitObjectId id) =>
+      backend.readBlobStream(id);
+
+  /// Writes blob [content] incrementally and returns its object ID.
+  ///
+  /// [size] must equal the total number of bytes emitted by [content].
+  Future<GitObjectId> writeBlobStream(
+    Stream<List<int>> content, {
+    required int size,
+  }) => backend.writeBlobStream(content, size: size);
+
   /// Reads and decodes an object, or returns `null` if it is absent.
   Future<GitObject?> readTypedObject(GitObjectId id) async {
     final stored = await readObject(id);

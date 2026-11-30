@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/git_object.dart';
@@ -446,6 +448,235 @@ class DartGitBackend implements GitBackend {
     );
   }
 
+  @override
+  Stream<List<int>> readBlobStream(GitObjectId id) async* {
+    _requireSha1(id);
+    final objectsDirectory = await _objectsDirectory();
+    final looseFile = await _findLooseObjectFile(
+      id,
+      objectsDirectory,
+      visitedObjectDirectories: <String>{},
+    );
+    if (looseFile != null) {
+      await for (final chunk in _streamLooseBlob(looseFile, id)) {
+        yield chunk;
+      }
+      return;
+    }
+
+    final stored = await readObject(id);
+    if (stored == null) throw GitObjectNotFoundException(id);
+    if (stored.type != GitObjectType.blob) {
+      throw GitObjectFormatException(
+        'Object $id is ${stored.type.name}, not a blob.',
+        objectId: id,
+      );
+    }
+    if (stored.content.isNotEmpty) yield stored.content;
+  }
+
+  Future<File?> _findLooseObjectFile(
+    GitObjectId id,
+    Directory objectsDirectory, {
+    required Set<String> visitedObjectDirectories,
+  }) async {
+    final identity = await _objectDirectoryIdentity(objectsDirectory);
+    if (!visitedObjectDirectories.add(identity)) return null;
+    final file = File(
+      '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
+      '${id.hex.substring(2)}',
+    );
+    if (file.existsSync()) return file;
+
+    for (final alternate in await _alternateObjectDirectories(
+      objectsDirectory,
+    )) {
+      final alternateFile = await _findLooseObjectFile(
+        id,
+        alternate,
+        visitedObjectDirectories: visitedObjectDirectories,
+      );
+      if (alternateFile != null) return alternateFile;
+    }
+    return null;
+  }
+
+  Stream<List<int>> _streamLooseBlob(File file, GitObjectId id) async* {
+    final digestSink = _DigestSink();
+    final hashSink = sha1.startChunkedConversion(digestSink);
+    var hashClosed = false;
+    final headerBytes = <int>[];
+    int? expectedSize;
+    var contentSize = 0;
+    final decompressed = ZLibDecoder()
+        .bind(file.openRead())
+        .transform(
+          StreamTransformer<List<int>, List<int>>.fromHandlers(
+            handleError: (error, stackTrace, sink) {
+              sink.addError(
+                GitObjectFormatException(
+                  'Unable to decompress loose object $id.',
+                  cause: error,
+                  objectId: id,
+                ),
+                stackTrace,
+              );
+            },
+          ),
+        );
+
+    try {
+      await for (final chunk in decompressed) {
+        hashSink.add(chunk);
+        var contentOffset = 0;
+        if (expectedSize == null) {
+          final separator = chunk.indexOf(0);
+          if (separator < 0) {
+            headerBytes.addAll(chunk);
+            if (headerBytes.length > 128) {
+              throw GitObjectFormatException(
+                'Invalid loose object header for $id.',
+                objectId: id,
+              );
+            }
+            continue;
+          }
+          headerBytes.addAll(chunk.sublist(0, separator));
+          late final String header;
+          try {
+            header = ascii.decode(headerBytes);
+          } on FormatException catch (error) {
+            throw GitObjectFormatException(
+              'Invalid loose object header for $id.',
+              cause: error,
+              objectId: id,
+            );
+          }
+          final match = RegExp(r'^blob ([0-9]+)$').firstMatch(header);
+          if (match == null) {
+            throw GitObjectFormatException(
+              'Object $id is not a blob or has an invalid header.',
+              objectId: id,
+            );
+          }
+          expectedSize = int.tryParse(match.group(1)!);
+          if (expectedSize == null) {
+            throw GitObjectFormatException(
+              'Invalid loose object size for $id.',
+              objectId: id,
+            );
+          }
+          contentOffset = separator + 1;
+        }
+
+        final content = chunk.sublist(contentOffset);
+        if (content.length > expectedSize - contentSize) {
+          throw GitObjectFormatException(
+            'Loose object size does not match $id.',
+            objectId: id,
+          );
+        }
+        contentSize += content.length;
+        if (content.isNotEmpty) yield content;
+      }
+
+      hashSink.close();
+      hashClosed = true;
+      if (expectedSize == null || contentSize != expectedSize) {
+        throw GitObjectFormatException(
+          'Loose object size does not match $id.',
+          objectId: id,
+        );
+      }
+      if (digestSink.value.toString() != id.hex) {
+        throw GitObjectFormatException(
+          'Loose object hash does not match $id.',
+          objectId: id,
+        );
+      }
+    } finally {
+      if (!hashClosed) hashSink.close();
+    }
+  }
+
+  @override
+  Future<GitObjectId> writeBlobStream(
+    Stream<List<int>> content, {
+    required int size,
+  }) async {
+    if (size < 0) {
+      throw ArgumentError.value(size, 'size', 'Must be nonnegative.');
+    }
+    final objectsDirectory = await _objectsDirectory();
+    await objectsDirectory.create(recursive: true);
+
+    final temporary = File(
+      '${objectsDirectory.path}/tmp_obj_${pid}_'
+      '${DateTime.now().microsecondsSinceEpoch}',
+    );
+    final fileSink = temporary.openWrite();
+    final compressedSink = ZLibEncoder().startChunkedConversion(fileSink);
+    final digestSink = _DigestSink();
+    final hashSink = sha1.startChunkedConversion(digestSink);
+    var compressedClosed = false;
+    var hashClosed = false;
+    var fileClosed = false;
+    var bytesWritten = 0;
+    final header = ascii.encode('blob $size\x00');
+
+    try {
+      hashSink.add(header);
+      compressedSink.add(header);
+      await for (final chunk in content) {
+        if (chunk.length > size - bytesWritten) {
+          throw ArgumentError.value(
+            size,
+            'size',
+            'Content stream emitted more than the declared size.',
+          );
+        }
+        bytesWritten += chunk.length;
+        hashSink.add(chunk);
+        compressedSink.add(chunk);
+      }
+      if (bytesWritten != size) {
+        throw ArgumentError.value(
+          size,
+          'size',
+          'Content stream emitted $bytesWritten bytes.',
+        );
+      }
+
+      hashSink.close();
+      hashClosed = true;
+      compressedSink.close();
+      compressedClosed = true;
+      await fileSink.close();
+      fileClosed = true;
+      await fileSink.done;
+
+      final id = GitObjectId.parse(digestSink.value.toString());
+      final target = File(
+        '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
+        '${id.hex.substring(2)}',
+      );
+      await target.parent.create(recursive: true);
+      if (!target.existsSync()) {
+        try {
+          await temporary.rename(target.path);
+        } on FileSystemException {
+          if (!target.existsSync()) rethrow;
+        }
+      }
+      return id;
+    } finally {
+      if (!hashClosed) hashSink.close();
+      if (!compressedClosed) compressedSink.close();
+      if (!fileClosed) await fileSink.close();
+      if (temporary.existsSync()) await temporary.delete();
+    }
+  }
+
   Future<GitStoredObject?> _readObject(
     GitObjectId id,
     Directory objectsDirectory, {
@@ -700,4 +931,14 @@ class DartGitBackend implements GitBackend {
       );
     }
   }
+}
+
+final class _DigestSink implements Sink<Digest> {
+  Digest? value;
+
+  @override
+  void add(Digest value) => this.value = value;
+
+  @override
+  void close() {}
 }

@@ -72,7 +72,8 @@ tests in this repository; it does not imply full Git compatibility.
       the pure-Dart backend reports these operations as unsupported.
 - [x] Support `GIT_OBJECT_DIRECTORY`, explicit pure-Dart object-directory
       overrides, and recursive `objects/info/alternates` lookup.
-- [ ] Add large-object streaming APIs to avoid loading all content into memory.
+- [x] Add blob streaming APIs; pure-Dart reads stream loose objects and use a
+      buffered fallback for packed objects.
 - [ ] Add SHA-256 repository support throughout IDs, object serialization,
       native command handling, and repository format detection.
 - [ ] Benchmark object reads/writes and large repository traversal.

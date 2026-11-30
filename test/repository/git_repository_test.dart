@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dart_git/dart_git.dart';
 import 'package:test/test.dart';
@@ -33,6 +35,61 @@ void main() {
     expect(await GitRepository.open(temporaryDirectory), isNotNull);
   });
 
+  test('pure-Dart backend streams loose blob reads and writes', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final content = List<int>.generate(256 * 1024, (index) => index & 0xff);
+
+    Stream<List<int>> chunks() async* {
+      for (var offset = 0; offset < content.length; offset += 8192) {
+        final end = offset + 8192 < content.length
+            ? offset + 8192
+            : content.length;
+        yield Uint8List.fromList(content.sublist(offset, end));
+      }
+    }
+
+    final id = await repository.writeBlobStream(chunks(), size: content.length);
+    final expectedId = GitObjectId.hash([
+      ...ascii.encode('blob ${content.length}'),
+      0,
+      ...content,
+    ]);
+    expect(id, expectedId);
+
+    final streamedContent = <int>[];
+    await repository.readBlobStream(id).forEach(streamedContent.addAll);
+    expect(streamedContent, content);
+
+    await expectLater(
+      repository.writeBlobStream(Stream.value([1, 2]), size: 3),
+      throwsArgumentError,
+    );
+  });
+
+  test('native backend streams blob reads and writes through Git', () async {
+    final repository = await GitRepository.init(
+      temporaryDirectory,
+      backend: GitBackendType.native,
+    );
+    final content = List<int>.generate(64 * 1024, (index) => index & 0xff);
+    final id = await repository.writeBlobStream(
+      Stream<List<int>>.fromIterable([
+        content.sublist(0, 16384),
+        content.sublist(16384, 32768),
+        content.sublist(32768, 49152),
+        content.sublist(49152),
+      ]),
+      size: content.length,
+    );
+    final streamedContent = <int>[];
+    await repository.readBlobStream(id).forEach(streamedContent.addAll);
+    expect(streamedContent, content);
+    await expectLater(
+      repository.writeBlobStream(Stream.value([1]), size: 2),
+      throwsArgumentError,
+    );
+  }, skip: nativeGitSkip);
+
   test('pure-Dart backend reads relative alternate object databases', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final alternateRepository = await GitRepository.init(
@@ -55,6 +112,9 @@ void main() {
     await alternateAlternates.writeAsString('../../../.git/objects\n');
 
     expect((await repository.requireBlob(blobId)).text, blob.text);
+    final streamedAlternate = <int>[];
+    await repository.readBlobStream(blobId).forEach(streamedAlternate.addAll);
+    expect(streamedAlternate, blob.content);
     final missingId = GitBlob.text('not present in either object store').id;
     expect(await repository.readObject(missingId), isNull);
 
@@ -161,6 +221,11 @@ void main() {
       final storedBlob = await repository.readObject(blobIds[index]);
       expect(storedBlob?.type, GitObjectType.blob);
       expect(storedBlob?.content, utf8.encode(contents[index]));
+      final streamedBlob = <int>[];
+      await repository
+          .readBlobStream(blobIds[index])
+          .forEach(streamedBlob.addAll);
+      expect(streamedBlob, utf8.encode(contents[index]));
       final storedCommit = await repository.readObject(commitIds[index]);
       expect(storedCommit?.type, GitObjectType.commit);
     }

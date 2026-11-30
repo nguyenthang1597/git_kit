@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dart_git/src/core/git_object_id.dart';
@@ -79,6 +80,16 @@ abstract interface class GitBackend {
 
   /// Writes [object] and returns its object ID.
   Future<GitObjectId> writeObject(GitObject object);
+
+  /// Reads blob content as a stream. The returned stream throws when [id] is
+  /// missing or does not identify a blob.
+  Stream<List<int>> readBlobStream(GitObjectId id);
+
+  /// Writes a blob from [content], verifying it contains exactly [size] bytes.
+  Future<GitObjectId> writeBlobStream(
+    Stream<List<int>> content, {
+    required int size,
+  });
 
   /// Re-packs objects using the backend's supported object database tooling.
   Future<void> repack();
