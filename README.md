@@ -142,8 +142,18 @@ The latter excludes untracked files by default; pass `includeUntracked: true` to
 include non-ignored untracked paths. Index diffs reject unresolved conflicts.
 
 A `GitDiff` contains sorted `GitDiffEntry` records with path, change kind, object
-IDs, and file modes. `isBinary` uses a NUL-byte heuristic. These are file-level
-diffs only: text hunks and patch generation/application are not implemented.
+IDs, file modes, and old/new bytes, so diffs currently materialize changed file
+contents in memory. `isBinary` uses a NUL-byte heuristic.
+`toPatch()` generates a unified full-file replacement patch for valid UTF-8 text;
+it does not generate minimal contextual hunks. Binary files, symlinks, gitlinks,
+non-regular modes, mode changes, and paths with control characters are unsupported
+by patch serialization; `toPatch()` throws `UnsupportedError` for these cases.
+
+`applyPatch(patch, reverse: ...)` applies this library's generated patch format
+to the worktree without staging it. It verifies every preimage before writing,
+rejects unsafe paths and symlink parents, and supports reverse application. It
+does not support arbitrary Git patch features such as multiple hunks, renames,
+fuzz, or mode changes.
 
 ## Direct refs
 

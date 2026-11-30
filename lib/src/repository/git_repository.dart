@@ -220,8 +220,8 @@ class GitRepository {
 
   /// Diffs the trees of two commits by their file modes and blob IDs.
   ///
-  /// Binary detection uses the Git-compatible NUL-byte heuristic. This is a
-  /// file-level diff; it does not generate text hunks or patch output.
+  /// Binary detection uses the Git-compatible NUL-byte heuristic. The result
+  /// is a file-level diff; call [GitDiff.toPatch] for a basic text patch.
   Future<GitDiff> diffCommits(
     GitObjectId oldCommitId,
     GitObjectId newCommitId,
@@ -297,7 +297,81 @@ class GitRepository {
         for (final entry in worktreeEntries.entries)
           entry.key: entry.value.isBinary,
       },
+      newContentByPath: {
+        for (final entry in worktreeEntries.entries)
+          entry.key: entry.value.content,
+      },
     );
+  }
+
+  /// Applies a full-file text patch to the worktree without staging it.
+  ///
+  /// The patch must use the single-hunk format produced by [GitDiff.toPatch].
+  /// File contents are checked against the patch's old side before any file is
+  /// changed. [reverse] applies the opposite direction.
+  Future<void> applyPatch(String patch, {bool reverse = false}) async {
+    await _requireWorktree();
+    final patchFiles = _parsePatch(patch);
+    final applications = <_PatchApplication>[];
+    final paths = <String>{};
+    for (final patchFile in patchFiles) {
+      final rawPath = patchFile.oldPath ?? patchFile.newPath;
+      if (rawPath == null) {
+        throw const FormatException('Patch entry has no path.');
+      }
+      final path = _normalizeWorktreePath(rawPath);
+      if (!paths.add(path)) {
+        throw FormatException('Patch contains duplicate path "$path".');
+      }
+      _checkNoSymlinkParents(path);
+      final expectedContent = reverse
+          ? patchFile.newContent
+          : patchFile.oldContent;
+      final replacementContent = reverse
+          ? patchFile.oldContent
+          : patchFile.newContent;
+      final absolutePath = _absoluteWorktreePath(path);
+      final type = FileSystemEntity.typeSync(absolutePath, followLinks: false);
+      if (expectedContent == null) {
+        if (type != FileSystemEntityType.notFound) {
+          throw GitWorktreeConflictException([path]);
+        }
+      } else {
+        if (type != FileSystemEntityType.file ||
+            !_bytesEqual(
+              await File(absolutePath).readAsBytes(),
+              expectedContent,
+            )) {
+          throw GitWorktreeConflictException([path]);
+        }
+      }
+      applications.add(
+        _PatchApplication(path: path, content: replacementContent),
+      );
+    }
+    for (final path in paths) {
+      var parent = '';
+      final components = path.split('/');
+      for (final component in components.take(components.length - 1)) {
+        parent = parent.isEmpty ? component : '$parent/$component';
+        if (paths.contains(parent)) {
+          throw FormatException(
+            'Patch contains a file and one of its descendants: $parent, $path.',
+          );
+        }
+      }
+    }
+
+    for (final application in applications) {
+      final absolutePath = _absoluteWorktreePath(application.path);
+      if (application.content == null) {
+        await File(absolutePath).delete();
+      } else {
+        await File(absolutePath).parent.create(recursive: true);
+        await File(absolutePath)
+            .writeAsBytes(application.content!, flush: true);
+      }
+    }
   }
 
   /// Checks out [commitId], detaching HEAD.
@@ -861,6 +935,7 @@ class GitRepository {
           final stat = isLink ? null : File(entity.path).statSync();
           worktreeEntries[path] = _WorkingTreeEntry(
             objectId: GitBlob(content).id,
+            content: content,
             mode: _modeForFile(
               isLink: isLink,
               stat: stat,
@@ -970,6 +1045,7 @@ class GitRepository {
     Map<String, GitIndexEntry> oldEntries,
     Map<String, GitIndexEntry> newEntries, {
     Map<String, bool> newBinaryByPath = const {},
+    Map<String, List<int>> newContentByPath = const {},
   }) async {
     final paths = <String>{...oldEntries.keys, ...newEntries.keys}.toList()
       ..sort();
@@ -991,18 +1067,19 @@ class GitRepository {
           : _isDifferentEntryType(oldEntry.mode, newEntry.mode)
           ? GitDiffChange.typeChanged
           : GitDiffChange.modified;
+      List<int>? oldContent;
+      List<int>? newContent;
       var isBinary = false;
       if (oldEntry != null && oldEntry.mode != GitFileMode.gitlink) {
-        isBinary = _containsNul((await requireBlob(oldEntry.objectId)).content);
+        oldContent = (await requireBlob(oldEntry.objectId)).content;
+        isBinary = _containsNul(oldContent);
       }
-      if (newEntry != null) {
+      if (newEntry != null && newEntry.mode != GitFileMode.gitlink) {
+        newContent =
+            newContentByPath[path] ??
+            (await requireBlob(newEntry.objectId)).content;
         isBinary =
-            isBinary ||
-            (newBinaryByPath[path] ??
-                (newEntry.mode != GitFileMode.gitlink &&
-                    _containsNul(
-                      (await requireBlob(newEntry.objectId)).content,
-                    )));
+            isBinary || (newBinaryByPath[path] ?? _containsNul(newContent));
       }
       differences.add(
         GitDiffEntry(
@@ -1013,10 +1090,156 @@ class GitRepository {
           newObjectId: newEntry?.objectId,
           oldMode: oldEntry?.mode,
           newMode: newEntry?.mode,
+          oldContent: oldContent,
+          newContent: newContent,
         ),
       );
     }
     return GitDiff(entries: differences);
+  }
+
+  List<_ParsedPatchFile> _parsePatch(String patch) {
+    if (patch.isEmpty) return [];
+    final lines = patch.split('\n');
+    final files = <_ParsedPatchFile>[];
+    var cursor = 0;
+    while (cursor < lines.length) {
+      if (lines[cursor].isEmpty && cursor == lines.length - 1) break;
+      if (!lines[cursor].startsWith('--- ')) {
+        throw const FormatException('Expected a unified patch file header.');
+      }
+      final oldPath = _parsePatchPath(lines[cursor++].substring(4), 'a/');
+      if (cursor >= lines.length || !lines[cursor].startsWith('+++ ')) {
+        throw const FormatException(
+          'Missing unified patch destination header.',
+        );
+      }
+      final newPath = _parsePatchPath(lines[cursor++].substring(4), 'b/');
+      if (oldPath != null && newPath != null && oldPath != newPath) {
+        throw const FormatException('Rename patches are not supported.');
+      }
+      if (oldPath == null && newPath == null) {
+        throw const FormatException('Patch entry has no file path.');
+      }
+      final targetPath = oldPath ?? newPath!;
+      if (targetPath.contains('\r') || targetPath.contains('\t')) {
+        throw const FormatException(
+          'Patch paths cannot contain control characters.',
+        );
+      }
+
+      if (cursor >= lines.length) {
+        throw const FormatException('Missing unified patch hunk.');
+      }
+      final hunkMatch = RegExp(r'^@@ -(\d+),(\d+) \+(\d+),(\d+) @@$')
+          .firstMatch(lines[cursor++]);
+      if (hunkMatch == null) {
+        throw const FormatException('Unsupported unified patch hunk header.');
+      }
+      final oldStart = int.parse(hunkMatch.group(1)!);
+      final oldCount = int.parse(hunkMatch.group(2)!);
+      final newStart = int.parse(hunkMatch.group(3)!);
+      final newCount = int.parse(hunkMatch.group(4)!);
+      if (oldStart != (oldCount == 0 ? 0 : 1) ||
+          newStart != (newCount == 0 ? 0 : 1)) {
+        throw const FormatException(
+          'Only full-file replacement hunks are supported.',
+        );
+      }
+      final oldLines = <String>[];
+      final newLines = <String>[];
+      var oldHasFinalNewline = true;
+      var newHasFinalNewline = true;
+      String? previousPrefix;
+
+      while (cursor < lines.length) {
+        final line = lines[cursor];
+        if (line == r'\ No newline at end of file') {
+          cursor++;
+          switch (previousPrefix) {
+            case '-':
+              oldHasFinalNewline = false;
+            case '+':
+              newHasFinalNewline = false;
+            case ' ':
+              oldHasFinalNewline = false;
+              newHasFinalNewline = false;
+            default:
+              throw const FormatException('Misplaced no-newline marker.');
+          }
+          continue;
+        }
+        if (oldLines.length == oldCount && newLines.length == newCount) break;
+        cursor++;
+        if (line.isEmpty) {
+          throw const FormatException('Invalid unified patch line.');
+        }
+        final prefix = line[0];
+        final content = line.substring(1);
+        switch (prefix) {
+          case '-':
+            oldLines.add(content);
+          case '+':
+            newLines.add(content);
+          case ' ':
+            oldLines.add(content);
+            newLines.add(content);
+          default:
+            throw const FormatException('Unsupported unified patch line.');
+        }
+        previousPrefix = prefix;
+        if (oldLines.length > oldCount || newLines.length > newCount) {
+          throw const FormatException('Patch hunk exceeds its declared size.');
+        }
+      }
+      if (oldLines.length != oldCount || newLines.length != newCount) {
+        throw const FormatException('Patch hunk is truncated.');
+      }
+      if (cursor < lines.length && lines[cursor].startsWith('@@ ')) {
+        throw const FormatException(
+          'Multiple hunks per file are not supported.',
+        );
+      }
+      final oldContent = oldPath == null
+          ? null
+          : _encodePatchLines(oldLines, oldHasFinalNewline);
+      final newContent = newPath == null
+          ? null
+          : _encodePatchLines(newLines, newHasFinalNewline);
+      files.add(
+        _ParsedPatchFile(
+          oldPath: oldPath,
+          newPath: newPath,
+          oldContent: oldContent,
+          newContent: newContent,
+        ),
+      );
+    }
+    return files;
+  }
+
+  static String? _parsePatchPath(String value, String prefix) {
+    if (value == '/dev/null') return null;
+    if (!value.startsWith(prefix)) {
+      throw const FormatException('Unsupported unified patch path header.');
+    }
+    final path = value.substring(prefix.length);
+    if (path.isEmpty) throw const FormatException('Patch path is empty.');
+    return path;
+  }
+
+  static List<int> _encodePatchLines(List<String> lines, bool hasFinalNewline) {
+    if (lines.isEmpty) return [];
+    final text = lines.join('\n') + (hasFinalNewline ? '\n' : '');
+    return utf8.encode(text);
+  }
+
+  static bool _bytesEqual(List<int> left, List<int> right) {
+    if (left.length != right.length) return false;
+    for (var index = 0; index < left.length; index++) {
+      if (left[index] != right[index]) return false;
+    }
+    return true;
   }
 
   static bool _containsNul(List<int> content) => content.contains(0);
@@ -1461,13 +1684,36 @@ class GitRepository {
   }
 }
 
+class _ParsedPatchFile {
+  const new({
+    required this.oldPath,
+    required this.newPath,
+    required this.oldContent,
+    required this.newContent,
+  });
+
+  final List<int>? newContent;
+  final String? newPath;
+  final List<int>? oldContent;
+  final String? oldPath;
+}
+
+class _PatchApplication {
+  const new({required this.path, required this.content});
+
+  final List<int>? content;
+  final String path;
+}
+
 class _WorkingTreeEntry {
   const new({
     required this.objectId,
     required this.mode,
     required this.isBinary,
+    required this.content,
   });
 
+  final List<int> content;
   final bool isBinary;
   final GitFileMode mode;
   final GitObjectId objectId;

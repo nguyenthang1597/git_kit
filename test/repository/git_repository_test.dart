@@ -792,6 +792,7 @@ void main() {
     expect(treeDiff.entries[2].change, GitDiffChange.deleted);
     expect(treeDiff.entries[3].change, GitDiffChange.modified);
     expect(treeDiff.entries[3].isBinary, isFalse);
+    expect(treeDiff.toPatch, throwsUnsupportedError);
 
     await repository.writeIndex(
       GitIndex(
@@ -839,6 +840,90 @@ void main() {
       'untracked.txt',
     ]);
     expect(withUntracked.entries.last.change, GitDiffChange.added);
+  });
+
+  test('generates and applies reversible text patches safely', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final oldText = GitBlob.text('before\n');
+    final deleted = GitBlob.text('remove me\n');
+    final oldTextId = await repository.writeObject(oldText);
+    final deletedId = await repository.writeObject(deleted);
+    final oldTreeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'deleted.txt',
+            mode: GitFileMode.regularFile,
+            objectId: deletedId,
+          ),
+          GitTreeEntry(
+            name: 'message.txt',
+            mode: GitFileMode.regularFile,
+            objectId: oldTextId,
+          ),
+        ],
+      ),
+    );
+    final newText = GitBlob.text('after\nwithout final newline');
+    final added = GitBlob.text('new file\n');
+    final newTextId = await repository.writeObject(newText);
+    final addedId = await repository.writeObject(added);
+    final newTreeId = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'added.txt',
+            mode: GitFileMode.regularFile,
+            objectId: addedId,
+          ),
+          GitTreeEntry(
+            name: 'message.txt',
+            mode: GitFileMode.regularFile,
+            objectId: newTextId,
+          ),
+        ],
+      ),
+    );
+    final patch = (await repository.diffTrees(oldTreeId, newTreeId)).toPatch();
+    expect(patch, contains(r'\ No newline at end of file'));
+
+    final message = File('${temporaryDirectory.path}/message.txt');
+    final removed = File('${temporaryDirectory.path}/deleted.txt');
+    await message.writeAsString(oldText.text);
+    await removed.writeAsString('incorrect preimage');
+    await expectLater(
+      repository.applyPatch(patch),
+      throwsA(isA<GitWorktreeConflictException>()),
+    );
+    expect(await message.readAsString(), oldText.text);
+    expect(File('${temporaryDirectory.path}/added.txt').existsSync(), isFalse);
+
+    await removed.writeAsString(deleted.text);
+    await repository.applyPatch(patch);
+    expect(await message.readAsString(), newText.text);
+    expect(
+      await File('${temporaryDirectory.path}/added.txt').readAsString(),
+      added.text,
+    );
+    expect(removed.existsSync(), isFalse);
+    expect((await repository.readIndex()).entries, isEmpty);
+
+    await repository.applyPatch(patch, reverse: true);
+    expect(await message.readAsString(), oldText.text);
+    expect(await removed.readAsString(), deleted.text);
+    expect(File('${temporaryDirectory.path}/added.txt').existsSync(), isFalse);
+    await expectLater(
+      repository.applyPatch(
+        [
+          '--- a/../outside',
+          '+++ b/../outside',
+          '@@ -1,1 +1,1 @@',
+          '-old',
+          '+new',
+        ].join(String.fromCharCode(10)),
+      ),
+      throwsArgumentError,
+    );
   });
 
   test(
