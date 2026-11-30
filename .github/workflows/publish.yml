@@ -1,0 +1,54 @@
+name: Publish to pub.dev
+
+on:
+  push:
+    tags:
+      # Matches pub.dev tag pattern: v{{version}} (stable and prerelease tags).
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify release tag and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify tag matches pubspec.yaml and CHANGELOG.md
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PUBSPEC_VERSION="$(sed -n 's/^version:[[:space:]]*//p' pubspec.yaml | head -n 1)"
+          echo "Tag version:     $TAG_VERSION"
+          echo "pubspec version: $PUBSPEC_VERSION"
+          if [ "$TAG_VERSION" != "$PUBSPEC_VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match pubspec.yaml version $PUBSPEC_VERSION."
+            exit 1
+          fi
+          if ! grep -Eq "^##[[:space:]]+${TAG_VERSION//./\\.}([[:space:]]|$)" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md is missing a heading for version $TAG_VERSION."
+            exit 1
+          fi
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - name: Verify formatting
+        run: dart format --output=none --set-exit-if-changed lib test tool example
+      - name: Run static analysis
+        run: dart analyze --fatal-infos
+      - name: Run test suite
+        run: dart test --reporter expanded
+
+  publish:
+    name: Publish package
+    needs: verify
+    permissions:
+      contents: read
+      id-token: write
+    uses: dart-lang/setup-dart/.github/workflows/publish.yml@v1
+    with:
+      environment: pub.dev
+      sdk: stable
+      use-flutter: false
