@@ -66,7 +66,8 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P2 — Object database compatibility and performance
 
-- [ ] Read packfiles and their index files; support delta resolution.
+- [x] Read SHA-1 packfiles (versions 2/3) and v2 index files in the pure-Dart
+      backend, including OFS_DELTA and REF_DELTA resolution.
 - [ ] Write packfiles and implement garbage collection/repacking, or explicitly
       delegate these operations to native Git only.
 - [ ] Support alternate object databases and Git object directories.

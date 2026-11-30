@@ -6,6 +6,7 @@ import 'package:dart_git/src/core/git_object_id.dart';
 import 'package:dart_git/src/index/git_index.dart';
 import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
+import 'package:dart_git/src/objects/git_pack.dart';
 import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_config.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
@@ -422,68 +423,114 @@ class DartGitBackend implements GitBackend {
   @override
   Future<GitStoredObject?> readObject(GitObjectId id) async {
     _requireSha1(id);
-    final objectsDirectory = await _objectsDirectory();
-    final file = File(
+    return await _readObject(
+      id,
+      await _objectsDirectory(),
+      excludedPackPaths: const {},
+    );
+  }
+
+  Future<GitStoredObject?> _readObject(
+    GitObjectId id,
+    Directory objectsDirectory, {
+    required Set<String> excludedPackPaths,
+  }) async {
+    final looseFile = File(
       '${objectsDirectory.path}/${id.hex.substring(0, 2)}/'
       '${id.hex.substring(2)}',
     );
-    if (!file.existsSync()) return null;
+    if (looseFile.existsSync()) {
+      late final Uint8List serialized;
+      try {
+        serialized = Uint8List.fromList(
+          ZLibDecoder().convert(await looseFile.readAsBytes()),
+        );
+      } on Object catch (error) {
+        throw GitObjectFormatException(
+          'Unable to decompress loose object $id.',
+          cause: error,
+          objectId: id,
+        );
+      }
+      final separator = serialized.indexOf(0);
+      if (separator < 0) {
+        throw GitObjectFormatException(
+          'Invalid loose object header for $id.',
+          objectId: id,
+        );
+      }
 
-    late final Uint8List serialized;
-    try {
-      serialized = Uint8List.fromList(
-        ZLibDecoder().convert(await file.readAsBytes()),
-      );
-    } on Object catch (error) {
-      throw GitObjectFormatException(
-        'Unable to decompress loose object $id.',
-        cause: error,
-        objectId: id,
-      );
-    }
-    final separator = serialized.indexOf(0);
-    if (separator < 0) {
-      throw GitObjectFormatException(
-        'Invalid loose object header for $id.',
-        objectId: id,
-      );
+      late final String header;
+      try {
+        header = ascii.decode(serialized.sublist(0, separator));
+      } on FormatException catch (error) {
+        throw GitObjectFormatException(
+          'Invalid loose object header for $id.',
+          cause: error,
+          objectId: id,
+        );
+      }
+      final match = RegExp(r'^(blob|tree|commit|tag) ([0-9]+)$')
+          .firstMatch(header);
+      if (match == null) {
+        throw GitObjectFormatException(
+          'Invalid loose object header for $id.',
+          objectId: id,
+        );
+      }
+      final type = _parseType(match.group(1)!);
+      final content = serialized.sublist(separator + 1);
+      final declaredSize = int.tryParse(match.group(2)!);
+      if (declaredSize == null || content.length != declaredSize) {
+        throw GitObjectFormatException(
+          'Invalid loose object size for $id.',
+          objectId: id,
+        );
+      }
+      if (GitObjectId.hash(serialized) != id) {
+        throw GitObjectFormatException(
+          'Loose object hash does not match $id.',
+          objectId: id,
+        );
+      }
+
+      return GitStoredObject(id: id, type: type, content: content);
     }
 
-    late final String header;
-    try {
-      header = ascii.decode(serialized.sublist(0, separator));
-    } on FormatException catch (error) {
-      throw GitObjectFormatException(
-        'Invalid loose object header for $id.',
-        cause: error,
-        objectId: id,
-      );
-    }
-    final match = RegExp(r'^(blob|tree|commit|tag) ([0-9]+)$')
-        .firstMatch(header);
-    if (match == null) {
-      throw GitObjectFormatException(
-        'Invalid loose object header for $id.',
-        objectId: id,
-      );
-    }
-    final type = _parseType(match.group(1)!);
-    final content = serialized.sublist(separator + 1);
-    final declaredSize = int.tryParse(match.group(2)!);
-    if (declaredSize == null || content.length != declaredSize) {
-      throw GitObjectFormatException(
-        'Invalid loose object size for $id.',
-        objectId: id,
-      );
-    }
-    if (GitObjectId.hash(serialized) != id) {
-      throw GitObjectFormatException(
-        'Loose object hash does not match $id.',
-        objectId: id,
-      );
-    }
+    final packDirectory = Directory('${objectsDirectory.path}/pack');
+    if (!packDirectory.existsSync()) return null;
+    final indexFiles =
+        packDirectory
+            .listSync(followLinks: false)
+            .whereType<File>()
+            .where((file) => file.path.endsWith('.idx'))
+            .toList()
+          ..sort((left, right) => left.path.compareTo(right.path));
 
-    return GitStoredObject(id: id, type: type, content: content);
+    for (final indexFile in indexFiles) {
+      final packFile = File(
+        '${indexFile.path.substring(0, indexFile.path.length - 4)}.pack',
+      );
+      if (excludedPackPaths.contains(packFile.path)) continue;
+      final packIndex = GitPackIndex.decode(await indexFile.readAsBytes());
+      if (!packIndex.contains(id)) continue;
+      if (!packFile.existsSync()) {
+        throw GitObjectFormatException(
+          'Pack index has no matching packfile: ${packFile.path}.',
+          objectId: id,
+        );
+      }
+      final nestedExcluded = {...excludedPackPaths, packFile.path};
+      return await GitPackFile(file: packFile, index: packIndex).readObject(
+        id,
+        readExternal: (baseId) => _readObject(
+          baseId,
+          objectsDirectory,
+          excludedPackPaths: nestedExcluded,
+        ),
+      );
+    }
+    return null;
   }
 
   @override

@@ -9,6 +9,7 @@ installed native `git` executable.
 - Serialize Git blobs, trees, commits, and annotated tags.
 - Initialize and open SHA-1 repositories.
 - Write and read loose Git objects using interchangeable backends.
+- Read packed objects in pure Dart, including base objects and OFS/REF deltas.
 - List, create, and delete branches and lightweight or annotated tags.
 - Use native Git when available, or store objects using Dart filesystem and zlib
   APIs without a Git executable.
@@ -199,6 +200,8 @@ stored in pack files. The pure-Dart backend does not maintain reflogs. The nativ
 backend delegates ref changes to Git, so reflog behavior follows the repository's
 Git configuration.
 
-Both backends currently support SHA-1 repositories and loose object read/write;
-working-tree commands, packfile object reads, and SHA-256 repositories are not
-implemented yet.
+Both backends currently support SHA-1 repositories. The pure-Dart backend reads
+version 2 pack indexes and version 2/3 packfiles, including OFS_DELTA and
+REF_DELTA resolution; pack files and expanded object contents are loaded fully
+into memory. It writes loose objects only, so pack writing and garbage collection
+remain unimplemented. SHA-256 repositories are not supported yet.

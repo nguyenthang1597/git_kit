@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dart_git/dart_git.dart';
@@ -31,6 +32,77 @@ void main() {
     expect(stored?.content, blob.content);
     expect(await GitRepository.open(temporaryDirectory), isNotNull);
   });
+
+  test('pure-Dart backend reads packed objects and resolves deltas', () async {
+    final initialized = await Process.run('git', [
+      'init',
+      '--quiet',
+      temporaryDirectory.path,
+    ]);
+    expect(initialized.exitCode, 0, reason: '${initialized.stderr}');
+
+    Future<String> runGit(List<String> arguments) async {
+      final result = await Process.run('git', [
+        '-C',
+        temporaryDirectory.path,
+        ...arguments,
+      ]);
+      expect(result.exitCode, 0, reason: '${result.stderr}');
+      return (result.stdout as String).trim();
+    }
+
+    await runGit(['config', 'user.name', 'Pack Test']);
+    await runGit(['config', 'user.email', 'pack@example.test']);
+    final file = File('${temporaryDirectory.path}/delta.txt');
+    final base = List<int>.generate(
+      60000,
+      (index) => (index * 31 + index ~/ 11) % 26 + 97,
+    );
+    final contents = <String>[];
+    final blobIds = <GitObjectId>[];
+    final commitIds = <GitObjectId>[];
+    for (var version = 0; version < 6; version++) {
+      final content = String.fromCharCodes(base).replaceRange(
+        version * 97,
+        version * 97 + 1,
+        String.fromCharCode(65 + version),
+      );
+      contents.add(content);
+      await file.writeAsString(content);
+      await runGit(['add', 'delta.txt']);
+      await runGit(['commit', '--quiet', '-m', 'version $version']);
+      blobIds.add(
+        GitObjectId.parse(await runGit(['rev-parse', 'HEAD:delta.txt'])),
+      );
+      commitIds.add(GitObjectId.parse(await runGit(['rev-parse', 'HEAD'])));
+    }
+    await runGit(['repack', '-adf', '--window=50', '--depth=50']);
+
+    final indexFile = Directory('${temporaryDirectory.path}/.git/objects/pack')
+        .listSync()
+        .whereType<File>()
+        .singleWhere((entry) => entry.path.endsWith('.idx'));
+    final verification = await runGit(['verify-pack', '-v', indexFile.path]);
+    final hasDelta = verification.split('\n').any((line) {
+      final fields = line.split(' ');
+      return fields.length >= 7 &&
+          RegExp(r'^[0-9a-f]{40}$').hasMatch(fields[0]);
+    });
+    expect(
+      hasDelta,
+      isTrue,
+      reason: 'Git did not create a delta in the fixture.',
+    );
+
+    final repository = await GitRepository.open(temporaryDirectory);
+    for (var index = 0; index < contents.length; index++) {
+      final storedBlob = await repository.readObject(blobIds[index]);
+      expect(storedBlob?.type, GitObjectType.blob);
+      expect(storedBlob?.content, utf8.encode(contents[index]));
+      final storedCommit = await repository.readObject(commitIds[index]);
+      expect(storedCommit?.type, GitObjectType.commit);
+    }
+  }, skip: nativeGitSkip);
 
   test(
     'parses stored blobs, trees, commits, and tags into typed objects',
