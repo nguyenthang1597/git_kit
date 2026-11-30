@@ -132,6 +132,7 @@ void main() {
     await mainRepo.create();
 
     await _mustRunGit(mainRepo, ['init', '-b', 'main']);
+    await _mustRunGit(mainRepo, ['config', 'core.autocrlf', 'false']);
     await _mustRunGit(mainRepo, ['config', 'user.name', 'Native User']);
     await _mustRunGit(mainRepo, [
       'config',

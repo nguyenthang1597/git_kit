@@ -276,8 +276,8 @@ and `GitBackendType.native`. Operations fall into three categories:
 `dart_git` targets the **Dart VM (`dart:io`)** on:
 
 - **Linux** (tested in CI)
-- **macOS** (tested in CI)
 - **Windows** (tested in CI)
+- **macOS** (supported via the same Unix semantics; no hosted macOS runner in CI)
 
 Web/browser targets are not supported because the library relies on `dart:io`
 filesystem, zlib, and process APIs.
@@ -287,6 +287,8 @@ Platform-specific notes:
   bits when `core.filemode` is enabled and `checkout()` sets `644`/`755` via
   `chmod --`. On Windows, `core.filemode` is treated as disabled and regular
   files use mode `100644`.
+- **Line endings**: `core.autocrlf` and `.gitattributes` text filters are not
+  applied by `dart_git`; working-tree files are hashed and written as raw bytes.
 - **Symbolic links**: Symlink staging and checkout are supported on platforms
   where symbolic link creation is permitted; symlinked parent directories inside
   a worktree are rejected on all platforms.
