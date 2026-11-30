@@ -352,11 +352,80 @@ class GitRepository {
     final baseCommit = await requireCommit(baseCommitId);
     final oursCommit = await requireCommit(oursCommitId);
     final theirsCommit = await requireCommit(theirsCommitId);
-    final baseEntries = _entryMap(await _flattenTree(baseCommit.treeId, ''));
-    final oursEntries = _entryMap(await _flattenTree(oursCommit.treeId, ''));
-    final theirsEntries = _entryMap(
-      await _flattenTree(theirsCommit.treeId, ''),
+    return _planMergeEntries(
+      baseCommitId: baseCommitId,
+      baseEntries: _entryMap(await _flattenTree(baseCommit.treeId, '')),
+      oursEntries: _entryMap(await _flattenTree(oursCommit.treeId, '')),
+      theirsEntries: _entryMap(await _flattenTree(theirsCommit.treeId, '')),
     );
+  }
+
+  /// Plans a path-level cherry-pick onto [ontoCommitId] or HEAD.
+  ///
+  /// The picked commit must have exactly one parent. This operation is
+  /// non-mutating and reports conflicts in the same form as [planMerge].
+  Future<GitMergeResult> planCherryPick(
+    GitObjectId commitId, {
+    GitObjectId? ontoCommitId,
+  }) async {
+    final pickedCommit = await requireCommit(commitId);
+    if (pickedCommit.parentIds.length != 1) {
+      throw const UnsupportedGitFormatException(
+        'Cherry-picking root and merge commits is not supported.',
+      );
+    }
+    final ontoId = ontoCommitId ?? (await readHead()).objectId;
+    if (ontoId == null) {
+      throw const UnsupportedGitFormatException(
+        'Cherry-pick requires HEAD to point to a commit.',
+      );
+    }
+    final parent = await requireCommit(pickedCommit.parentIds.single);
+    final onto = await requireCommit(ontoId);
+    return _planMergeEntries(
+      baseCommitId: parent.id,
+      baseEntries: _entryMap(await _flattenTree(parent.treeId, '')),
+      oursEntries: _entryMap(await _flattenTree(onto.treeId, '')),
+      theirsEntries: _entryMap(await _flattenTree(pickedCommit.treeId, '')),
+    );
+  }
+
+  /// Plans the inverse of [commitId] onto [ontoCommitId] or HEAD.
+  ///
+  /// The reverted commit must have exactly one parent. This operation is
+  /// non-mutating and reports conflicts in the same form as [planMerge].
+  Future<GitMergeResult> planRevert(
+    GitObjectId commitId, {
+    GitObjectId? ontoCommitId,
+  }) async {
+    final revertedCommit = await requireCommit(commitId);
+    if (revertedCommit.parentIds.length != 1) {
+      throw const UnsupportedGitFormatException(
+        'Reverting root and merge commits is not supported.',
+      );
+    }
+    final ontoId = ontoCommitId ?? (await readHead()).objectId;
+    if (ontoId == null) {
+      throw const UnsupportedGitFormatException(
+        'Revert requires HEAD to point to a commit.',
+      );
+    }
+    final parent = await requireCommit(revertedCommit.parentIds.single);
+    final onto = await requireCommit(ontoId);
+    return _planMergeEntries(
+      baseCommitId: revertedCommit.id,
+      baseEntries: _entryMap(await _flattenTree(revertedCommit.treeId, '')),
+      oursEntries: _entryMap(await _flattenTree(onto.treeId, '')),
+      theirsEntries: _entryMap(await _flattenTree(parent.treeId, '')),
+    );
+  }
+
+  GitMergeResult _planMergeEntries({
+    required GitObjectId baseCommitId,
+    required Map<String, GitIndexEntry> baseEntries,
+    required Map<String, GitIndexEntry> oursEntries,
+    required Map<String, GitIndexEntry> theirsEntries,
+  }) {
     final paths = <String>{
       ...baseEntries.keys,
       ...oursEntries.keys,
@@ -385,13 +454,19 @@ class GitRepository {
         );
       }
     }
+    final occupiedPaths = <String>{
+      ...mergedEntries.keys,
+      ...conflicts.map((conflict) => conflict.path),
+    };
     final pathCollisions = <String>{};
-    for (final path in mergedEntries.keys) {
+    for (final path in occupiedPaths) {
       var parent = '';
       final components = path.split('/');
       for (final component in components.take(components.length - 1)) {
         parent = parent.isEmpty ? component : '$parent/$component';
-        if (mergedEntries.containsKey(parent)) {
+        if (occupiedPaths.contains(parent) &&
+            (mergedEntries.containsKey(path) ||
+                mergedEntries.containsKey(parent))) {
           pathCollisions
             ..add(parent)
             ..add(path);
@@ -412,7 +487,7 @@ class GitRepository {
         );
     }
     return GitMergeResult(
-      mergeBaseId: baseCommitId,
+      baseCommitId: baseCommitId,
       entries: mergedEntries.values.toList(),
       conflicts: conflicts,
     );

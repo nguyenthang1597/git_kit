@@ -169,6 +169,12 @@ This first merge implementation does not merge text within a file, create a
 merge commit, or modify the index/worktree. Unrelated histories are rejected by
 `planMerge`; callers decide how to resolve conflicts and persist a result.
 
+`planCherryPick(commitId)` and `planRevert(commitId)` use the first-parent change
+and plan it onto HEAD (or an explicit `ontoCommitId`). They are also non-mutating
+plans; root commits and merge commits are rejected because a mainline parent must
+be selected explicitly. The caller remains responsible for creating the resulting
+commit and updating refs/worktree.
+
 ## Direct refs
 
 `readRef`, `createRef`, `updateRef`, and `deleteRef` operate on fully qualified

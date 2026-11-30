@@ -1362,7 +1362,7 @@ void main() {
     expect(await repository.mergeBase(oursCommit, theirsCommit), baseCommit);
     expect(await repository.mergeBase(oursCommit, oursCommit), oursCommit);
     final plan = await repository.planMerge(oursCommit, theirsCommit);
-    expect(plan.mergeBaseId, baseCommit);
+    expect(plan.baseCommitId, baseCommit);
     expect(plan.entries.map((entry) => entry.path), [
       'base.txt',
       'ours.txt',
@@ -1375,6 +1375,26 @@ void main() {
     expect(plan.conflicts.single.theirsEntry?.objectId, sharedTheirs);
     expect(plan.hasConflicts, isTrue);
     expect((await repository.readIndex()).entries, isEmpty);
+
+    final cherryPick = await repository.planCherryPick(
+      oursCommit,
+      ontoCommitId: baseCommit,
+    );
+    expect(cherryPick.isClean, isTrue);
+    expect(cherryPick.entries.map((entry) => entry.path), [
+      'base.txt',
+      'ours.txt',
+      'shared.txt',
+    ]);
+    final revert = await repository.planRevert(
+      oursCommit,
+      ontoCommitId: oursCommit,
+    );
+    expect(revert.isClean, isTrue);
+    expect(revert.entries.map((entry) => entry.path), [
+      'base.txt',
+      'shared.txt',
+    ]);
 
     final nodeBlob = await repository.writeObject(GitBlob.text('file\n'));
     final childBlob = await repository.writeObject(GitBlob.text('child\n'));

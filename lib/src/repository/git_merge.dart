@@ -22,7 +22,7 @@ class GitMergeConflict {
 @immutable
 class GitMergeResult {
   new({
-    required this.mergeBaseId,
+    required this.baseCommitId,
     required List<GitIndexEntry> entries,
     required List<GitMergeConflict> conflicts,
   }) : entries = List.unmodifiable(
@@ -41,8 +41,8 @@ class GitMergeResult {
 
   final List<GitMergeConflict> conflicts;
 
-  /// `null` when the histories have no common ancestor.
-  final GitObjectId? mergeBaseId;
+  /// Commit whose tree is used as the three-way merge base.
+  final GitObjectId baseCommitId;
 
   bool get hasConflicts => conflicts.isNotEmpty;
   bool get isClean => conflicts.isEmpty;
