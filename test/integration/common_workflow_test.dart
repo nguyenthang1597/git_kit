@@ -16,8 +16,15 @@ void main() {
   });
 
   tearDown(() async {
-    if (temporaryDirectory.existsSync()) {
-      await temporaryDirectory.delete(recursive: true);
+    for (var attempt = 0; attempt < 10; attempt++) {
+      if (!temporaryDirectory.existsSync()) break;
+      try {
+        await temporaryDirectory.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        if (attempt == 9) rethrow;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
     }
   });
 
