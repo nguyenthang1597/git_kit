@@ -115,6 +115,9 @@ from the index if it was newly added. Regular files, executable bits (when
 traversal or non-normalized paths, symlinked parent directories, bare
 repositories, and submodule staging are rejected or unsupported. These methods
 update the index only; they do not create commits or modify working-tree files.
+Use `writeIndexTree()` to write nested tree objects from the staged index entries
+(rejecting unresolved conflicts) before calling `createCommit(...)`. See
+`example/dart_git_example.dart` for a complete end-to-end workflow.
 
 Ignore handling supports `.gitignore` files at the worktree root and nested
 directories, plus `.git/info/exclude`. Supported patterns include `*`, `?`,
@@ -256,6 +259,82 @@ example `credential.helper`, `.netrc`, `http.extraHeader`, SSH keys /
 `ssh-agent`, and `GIT_SSH_COMMAND`). Interactive terminal prompts are disabled
 with `GIT_TERMINAL_PROMPT=0` so missing or invalid credentials fail promptly
 with `GitProcessException` instead of blocking on standard input.
+
+## Backend semantics and compatibility
+
+`GitRepository` provides the same high-level API on both `GitBackendType.dart`
+and `GitBackendType.native`. Operations fall into three categories:
+
+| Category | Operations | Semantics |
+| --- | --- | --- |
+| **Identical across both backends** | `init`, `open`, SHA-1 & SHA-256 object R/W, typed object parsing, packfile reading, `readIndex`/`writeIndex`, `stage`/`unstage`/`writeIndexTree`, `status`, `checkout`/`checkoutBranch`/`reset`, `diff*`/`toPatch`/`applyPatch`, `mergeBase`/`planMerge`/`planCherryPick`/`planRevert`, loose refs & `HEAD`, `listBranches`/`createBranch`/`deleteBranch`, `listTags`/`createTag`/`deleteTag`, `createCommit` CAS, `walkHistory`, local `getConfig`/`setConfig`, remote CRUD (`listRemotes`/`getRemote`/`addRemote`/`setRemoteUrl`/`setRemotePushUrl`/`removeRemote`/`listRemoteBranches`) | Must produce the same repository state, validation errors, and typed `GitException` subclasses on both backends. |
+| **Native-only** | `repack()`, `garbageCollect()`, `fetch()`, `push()` | Delegated to the native `git` executable; throw `GitOperationNotSupportedException` on `GitBackendType.dart`. |
+| **Documented backend differences** | Packed refs, reflogs, config includes, blob read streaming, Git env overrides | Native Git reads packed refs, honors repository reflog config, evaluates config includes, and uses subprocess pipes for blob streaming. Pure Dart reads/lists loose refs only, does not write reflogs or evaluate config includes, streams loose blobs with a buffered fallback for packed blobs, and supports `GIT_OBJECT_DIRECTORY` (and `DartGitBackend.objectDirectory`) plus `objects/info/alternates` rather than `GIT_DIR` / `GIT_ALTERNATE_OBJECT_DIRECTORIES`. |
+
+## Platform support
+
+`dart_git` targets the **Dart VM (`dart:io`)** on:
+
+- **Linux** (tested in CI)
+- **macOS** (tested in CI)
+- **Windows** (tested in CI)
+
+Web/browser targets are not supported because the library relies on `dart:io`
+filesystem, zlib, and process APIs.
+
+Platform-specific notes:
+- **Executable file modes**: On Linux and macOS, `stage()` preserves executable
+  bits when `core.filemode` is enabled and `checkout()` sets `644`/`755` via
+  `chmod --`. On Windows, `core.filemode` is treated as disabled and regular
+  files use mode `100644`.
+- **Symbolic links**: Symlink staging and checkout are supported on platforms
+  where symbolic link creation is permitted; symlinked parent directories inside
+  a worktree are rejected on all platforms.
+- **Native Git versions**: `GitBackendType.native` targets Git **2.20+** for
+  SHA-1 repositories and Git **2.29+** for SHA-256 (`--object-format=sha256`).
+  CI validates interoperability fixtures across Ubuntu stock Git releases and
+  latest Git.
+
+## Async I/O, timeouts, and resource cleanup
+
+- **Subprocess timeouts**: Pass `commandTimeout` to `GitRepository.init`,
+  `GitRepository.open`, or `NativeGitBackend(directory: ..., commandTimeout: ...)`
+  to bound each native `git` command. When a timeout expires, the subprocess is
+  terminated and a `GitProcessException` is thrown with `timedOut == true`.
+- **Stream cancellation**: Canceling a `readBlobStream` subscription early
+  closes the underlying loose-object file handle (pure Dart) or kills the
+  `git cat-file` child process and drains its pipes (native Git).
+- **Atomic writes and cleanup**: Loose objects, streamed blobs, index updates,
+  and loose ref updates write to unique temporary or `.lock` files and clean
+  them up in `finally` blocks if an error occurs mid-write.
+
+## Security considerations
+
+Treat untrusted Git repositories and externally supplied paths with care:
+
+- **Prefer the pure-Dart backend for untrusted repositories**: Running native
+  `git` commands (`GitBackendType.native`) inside an untrusted repository can
+  cause Git itself to honor dangerous repository configuration keys such as
+  `core.fsmonitor`, `core.sshCommand`, `core.hooksPath`, `credential.helper`,
+  `filter.*`, or `diff.external`. `DartGitBackend` never executes hooks,
+  filters, or external commands configured in `.git/config`.
+- **Path traversal and symlink defenses**: Worktree operations (`stage`,
+  `unstage`, `checkout`, `applyPatch`) reject absolute paths, `..` / `.`
+  segments, NUL bytes, Windows drive prefixes, `.git` internal paths, and
+  symlinked parent directories so writes cannot escape the repository worktree.
+  Native Git commands pass `--` / `--end-of-options` before user-controlled
+  ref names, config keys, remote names, URLs, and paths to prevent argument
+  injection.
+- **Memory and resource limits**: Packfile reads, delta application, zlib
+  decompression, and in-memory diffs materialize object contents in memory.
+  When processing untrusted repositories, enforce process-level memory limits
+  and/or inspect object sizes carefully to guard against zip bombs or
+  pathological delta chains.
+- **Credentials and transport**: Native `fetch`/`push` run with
+  `GIT_TERMINAL_PROMPT=0` so missing credentials fail immediately rather than
+  hanging on stdin. Avoid embedding secrets directly in remote URLs (which are
+  stored in `.git/config` and may appear in error messages); prefer native Git
+  credential helpers or SSH keys instead.
 
 ## Benchmarks
 

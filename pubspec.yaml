@@ -1,7 +1,13 @@
 name: dart_git
-description: "Git object serialization and interchangeable native-Git or pure-Dart repository backends."
-version: 0.0.1
-homepage:
+description: "Git object serialization and repository storage with interchangeable pure-Dart and native-Git backends."
+version: 0.1.0
+repository: https://github.com/nguyenthang1597/dart_git
+issue_tracker: https://github.com/nguyenthang1597/dart_git/issues
+topics:
+  - git
+  - vcs
+  - repository
+  - version-control
 
 environment:
   sdk: ^3.13.7

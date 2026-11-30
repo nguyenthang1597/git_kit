@@ -90,13 +90,21 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P3 — Public API, quality, and release
 
-- [ ] Decide which operations must have identical semantics across backends and
-      document any native-only capabilities.
-- [ ] Add API examples and integration tests for common flows: init, stage,
-      commit, branch, checkout, status, and history.
-- [ ] Add platform support documentation and test supported operating systems.
-- [ ] Review async I/O, cancellation, subprocess timeouts, and resource cleanup.
-- [ ] Add CI for formatting, analysis, tests, and native-backend tests.
-- [ ] Run native interoperability fixtures across supported Git versions.
-- [ ] Review package metadata, changelog, versioning, and pub.dev readiness.
-- [ ] Document security considerations for untrusted repositories and paths.
+- [x] Decide which operations must have identical semantics across backends and
+      document native-only capabilities and backend differences.
+- [x] Add API examples (`example/dart_git_example.dart`), `writeIndexTree()`,
+      and end-to-end integration tests for common flows: init, stage, commit,
+      branch, checkout, status, and history across both backends.
+- [x] Add platform support documentation (Linux, macOS, Windows; Dart VM only)
+      and cross-OS CI test coverage.
+- [x] Review async I/O, cancellation, subprocess timeouts (`commandTimeout`),
+      and resource cleanup across both backends with regression tests.
+- [x] Add GitHub Actions CI for formatting, static analysis, example checks,
+      pub.dev dry-run validation, and pure-Dart/native-backend tests.
+- [x] Add native interoperability fixtures (`git fsck --full --strict`, packs,
+      index v4, linked worktrees, SHA-256) and multi-Git-version CI coverage.
+- [x] Review package metadata, MIT license, `0.1.0` versioning, changelog,
+      `.pubignore`, and `dart pub publish --dry-run` readiness.
+- [x] Document security considerations for untrusted repositories, native Git
+      config execution risks, path traversal, symlinks, memory bounds, and
+      credentials.

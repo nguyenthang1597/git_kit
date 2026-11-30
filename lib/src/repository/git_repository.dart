@@ -34,17 +34,28 @@ import 'package:dart_git/src/repository/native_git_backend.dart';
 class GitRepository {
   new _(this.backend, this.directory);
 
+  /// Creates a repository wrapper around a pre-configured [backend] rooted at
+  /// [directory].
+  new withBackend({required this.backend, required Directory directory})
+    : directory = directory.absolute;
+
   /// Initializes a repository at [directory].
   ///
   /// The pure-Dart backend is the default and does not require the Git
   /// executable. Choose [GitBackendType.native] to delegate object operations
-  /// to an installed Git executable.
+  /// to an installed Git executable. [commandTimeout] optionally bounds each
+  /// subprocess invocation when using [GitBackendType.native].
   static Future<GitRepository> init(
     Directory directory, {
     GitBackendType backend = GitBackendType.dart,
     GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+    Duration? commandTimeout,
   }) async {
-    final instance = _createBackend(directory, backend);
+    final instance = _createBackend(
+      directory,
+      backend,
+      commandTimeout: commandTimeout,
+    );
     await instance.initialize(hashAlgorithm: hashAlgorithm);
     return GitRepository._(instance, directory.absolute);
   }
@@ -53,14 +64,21 @@ class GitRepository {
   ///
   /// Supports standard worktrees with a `.git` directory or `gitdir:` file,
   /// and bare repositories when [directory] is the repository itself.
+  /// [commandTimeout] optionally bounds each subprocess invocation when using
+  /// [GitBackendType.native].
   static Future<GitRepository> open(
     Directory directory, {
     GitBackendType backend = GitBackendType.dart,
+    Duration? commandTimeout,
   }) async {
     var candidate = directory.absolute;
     while (true) {
       if (await _hasRepositoryMarker(candidate)) {
-        final instance = _createBackend(candidate, backend);
+        final instance = _createBackend(
+          candidate,
+          backend,
+          commandTimeout: commandTimeout,
+        );
         if (await instance.isRepository) {
           return GitRepository._(instance, candidate);
         }
@@ -837,6 +855,74 @@ class GitRepository {
   ///
   /// This operation is unavailable with the pure-Dart backend.
   Future<void> garbageCollect() => backend.garbageCollect();
+
+  /// Writes tree objects representing the current stage-0 index entries and
+  /// returns the root tree object ID.
+  ///
+  /// Throws [GitWorktreeConflictException] if the index contains unresolved
+  /// merge conflicts (entries with stage greater than `0`).
+  Future<GitObjectId> writeIndexTree() async {
+    final index = await readIndex();
+    final conflicts = <String>{};
+    for (final entry in index.entries) {
+      if (entry.stage != 0) conflicts.add(entry.path);
+    }
+    if (conflicts.isNotEmpty) {
+      final sorted = conflicts.toList()..sort();
+      throw GitWorktreeConflictException(sorted);
+    }
+    return await _writeTreeFromIndexEntries(index.entries);
+  }
+
+  Future<GitObjectId> _writeTreeFromIndexEntries(
+    List<GitIndexEntry> entries,
+  ) async {
+    final files = <String, GitIndexEntry>{};
+    final subdirectories = <String, List<GitIndexEntry>>{};
+    for (final entry in entries) {
+      final slash = entry.path.indexOf('/');
+      if (slash < 0) {
+        files[entry.path] = entry;
+      } else {
+        final directoryName = entry.path.substring(0, slash);
+        final childPath = entry.path.substring(slash + 1);
+        subdirectories
+            .putIfAbsent(directoryName, () => <GitIndexEntry>[])
+            .add(
+              GitIndexEntry(
+                path: childPath,
+                mode: entry.mode,
+                objectId: entry.objectId,
+              ),
+            );
+      }
+    }
+
+    final treeEntries = <GitTreeEntry>[
+      for (final file in files.entries)
+        GitTreeEntry(
+          name: file.key,
+          mode: file.value.mode,
+          objectId: file.value.objectId,
+        ),
+    ];
+    for (final directory in subdirectories.entries) {
+      if (files.containsKey(directory.key)) {
+        throw GitIndexFormatException(
+          'Index contains both a file and directory named "${directory.key}".',
+        );
+      }
+      final subtreeId = await _writeTreeFromIndexEntries(directory.value);
+      treeEntries.add(
+        GitTreeEntry(
+          name: directory.key,
+          mode: GitFileMode.directory,
+          objectId: subtreeId,
+        ),
+      );
+    }
+    return await writeObject(GitTree(entries: treeEntries));
+  }
 
   /// Writes [commit] after verifying its tree and parent commits exist.
   ///
@@ -1735,6 +1821,7 @@ class GitRepository {
     if (Platform.isWindows) return;
     final arguments = <String>[
       if (mode == GitFileMode.executableFile) '755' else '644',
+      '--',
       path,
     ];
     ProcessResult result;
@@ -1888,10 +1975,17 @@ class GitRepository {
             .existsSync();
   }
 
-  static GitBackend _createBackend(Directory directory, GitBackendType type) {
+  static GitBackend _createBackend(
+    Directory directory,
+    GitBackendType type, {
+    Duration? commandTimeout,
+  }) {
     return switch (type) {
       GitBackendType.dart => DartGitBackend(directory: directory),
-      GitBackendType.native => NativeGitBackend(directory: directory),
+      GitBackendType.native => NativeGitBackend(
+        directory: directory,
+        commandTimeout: commandTimeout,
+      ),
     };
   }
 }

@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Format, analyze, and package checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: dart pub get
+      - name: Verify formatting
+        run: dart format --output=none --set-exit-if-changed lib test tool example
+      - name: Run static analysis
+        run: dart analyze --fatal-infos
+      - name: Run example
+        run: dart run example/dart_git_example.dart
+      - name: Validate pub.dev package metadata
+        run: dart pub publish --dry-run
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: git --version
+      - run: dart pub get
+      - name: Run pure-Dart and native-Git test suite
+        run: dart test --reporter expanded
+
+  native_git_versions:
+    name: Native Git interop (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Ubuntu 22.04 stock Git
+            os: ubuntu-22.04
+            install_ppa: false
+          - label: Ubuntu 24.04 stock Git
+            os: ubuntu-24.04
+            install_ppa: false
+          - label: Latest Git (git-core PPA)
+            os: ubuntu-24.04
+            install_ppa: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest Git from git-core PPA
+        if: ${{ matrix.install_ppa }}
+        run: |
+          sudo add-apt-repository -y ppa:git-core/ppa
+          sudo apt-get update
+          sudo apt-get install -y git
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: git --version
+      - run: dart pub get
+      - name: Run native interoperability and remote fixtures
+        run: >-
+          dart test --reporter expanded
+          test/integration/native_interop_test.dart
+          test/integration/common_workflow_test.dart
+          test/repository/git_remote_test.dart

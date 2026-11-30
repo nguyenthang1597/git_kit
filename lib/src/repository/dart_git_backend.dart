@@ -36,6 +36,7 @@ class DartGitBackend implements GitBackend {
   );
   static final _sha1LooseRefPattern = RegExp(r'^([0-9a-f]{40})\n?$');
   static final _sha256LooseRefPattern = RegExp(r'^([0-9a-f]{64})\n?$');
+  static int _tempFileCounter = 0;
 
   GitHashAlgorithm? _cachedHashAlgorithm;
 
@@ -898,7 +899,7 @@ class DartGitBackend implements GitBackend {
 
     final temporary = File(
       '${objectsDirectory.path}/tmp_obj_${pid}_'
-      '${DateTime.now().microsecondsSinceEpoch}',
+      '${DateTime.now().microsecondsSinceEpoch}_${_tempFileCounter++}',
     );
     final fileSink = temporary.openWrite();
     final compressedSink = ZLibEncoder().startChunkedConversion(fileSink);
@@ -960,10 +961,34 @@ class DartGitBackend implements GitBackend {
       }
       return id;
     } finally {
-      if (!hashClosed) hashSink.close();
-      if (!compressedClosed) compressedSink.close();
-      if (!fileClosed) await fileSink.close();
-      if (temporary.existsSync()) await temporary.delete();
+      if (!hashClosed) {
+        try {
+          hashSink.close();
+        } on Object {
+          // Best-effort cleanup of the incremental hash sink.
+        }
+      }
+      if (!compressedClosed) {
+        try {
+          compressedSink.close();
+        } on Object {
+          // Best-effort cleanup of the zlib sink.
+        }
+      }
+      if (!fileClosed) {
+        try {
+          await fileSink.close();
+        } on Object {
+          // Best-effort cleanup of the temporary file handle.
+        }
+      }
+      if (temporary.existsSync()) {
+        try {
+          await temporary.delete();
+        } on FileSystemException {
+          // Temporary file may already have been renamed or removed.
+        }
+      }
     }
   }
 
@@ -1185,7 +1210,7 @@ class DartGitBackend implements GitBackend {
 
     final temporary = File(
       '${file.path}.tmp-$pid-'
-      '${DateTime.now().microsecondsSinceEpoch}',
+      '${DateTime.now().microsecondsSinceEpoch}-${_tempFileCounter++}',
     );
     try {
       await temporary.writeAsBytes(ZLibEncoder().convert(serialized));

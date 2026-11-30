@@ -110,24 +110,32 @@ final class GitProcessException extends GitException {
     required this.exitCode,
     required this.stderr,
     this.cause,
+    this.timedOut = false,
   }) : arguments = List.unmodifiable(arguments),
-       super(_message(arguments, exitCode, stderr, cause));
+       super(_message(arguments, exitCode, stderr, cause, timedOut));
 
   final List<String> arguments;
   final Object? cause;
   final int exitCode;
   final String stderr;
+  final bool timedOut;
 
   static String _message(
     List<String> arguments,
     int exitCode,
     String stderr,
     Object? cause,
+    bool timedOut,
   ) {
     final command = ['git', ...arguments].join(' ');
     final details = stderr.trim().isNotEmpty
         ? stderr.trim()
         : cause?.toString();
+    if (timedOut) {
+      return details == null || details.isEmpty
+          ? 'Command "$command" timed out.'
+          : 'Command "$command" timed out: $details';
+    }
     return details == null || details.isEmpty
         ? 'Command "$command" failed with exit code $exitCode.'
         : 'Command "$command" failed with exit code $exitCode: $details';

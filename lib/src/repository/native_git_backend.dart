@@ -19,9 +19,27 @@ import 'package:dart_git/src/repository/git_remote_config.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
-  new({required this.directory});
+  new({required this.directory, this.commandTimeout, this.executable = 'git'}) {
+    if (commandTimeout != null && commandTimeout! <= Duration.zero) {
+      throw ArgumentError.value(
+        commandTimeout,
+        'commandTimeout',
+        'Must be greater than Duration.zero.',
+      );
+    }
+  }
 
   final Directory directory;
+
+  /// Optional maximum runtime for each native `git` subprocess invocation.
+  ///
+  /// When exceeded, the subprocess is terminated and [GitProcessException] is
+  /// thrown with [GitProcessException.timedOut] set to `true`.
+  final Duration? commandTimeout;
+
+  /// Executable name or path invoked for Git commands (defaults to `'git'`).
+  final String executable;
+
   GitHashAlgorithm? _cachedHashAlgorithm;
 
   Future<File> _indexFile() async {
@@ -672,34 +690,35 @@ class NativeGitBackend implements GitBackend {
   @override
   Stream<List<int>> readBlobStream(GitObjectId id) async* {
     _requireAlgorithm(id, await hashAlgorithm);
-    const argumentsPrefix = ['cat-file', 'blob'];
-    final arguments = [...argumentsPrefix, id.hex];
-    late final Process process;
-    try {
-      process = await Process.start(
-        'git',
-        arguments,
-        workingDirectory: directory.path,
-      );
-    } on ProcessException catch (error) {
-      throw GitProcessException(
-        arguments: arguments,
-        exitCode: error.errorCode,
-        stderr: '',
-        cause: error,
-      );
-    }
+    final arguments = ['cat-file', 'blob', id.hex];
+    final process = await _startGit(arguments);
 
     final stderrFuture = process.stderr.transform(utf8.decoder).join();
     var completed = false;
+    var timedOut = false;
+    final timeout = commandTimeout;
+    final timer = timeout == null
+        ? null
+        : Timer(timeout, () {
+            timedOut = true;
+            process.kill();
+          });
     try {
-      await process.stdin.close();
+      await _closeStdinQuietly(process);
       await for (final chunk in process.stdout) {
         if (chunk.isNotEmpty) yield chunk;
       }
       final stderr = await stderrFuture;
       final exitCode = await process.exitCode;
       completed = true;
+      if (timedOut) {
+        throw GitProcessException(
+          arguments: arguments,
+          exitCode: exitCode,
+          stderr: _timeoutStderr(timeout!, stderr),
+          timedOut: true,
+        );
+      }
       if (exitCode != 0) {
         throw GitProcessException(
           arguments: arguments,
@@ -708,10 +727,12 @@ class NativeGitBackend implements GitBackend {
         );
       }
     } finally {
+      timer?.cancel();
       if (!completed) {
         process.kill();
+        await _closeStdinQuietly(process);
         await process.exitCode;
-        await stderrFuture;
+        await stderrFuture.catchError((Object _) => '');
       }
     }
   }
@@ -723,26 +744,20 @@ class NativeGitBackend implements GitBackend {
   }) async {
     if (size < 0) throw ArgumentError.value(size, 'size');
     const arguments = ['hash-object', '-w', '-t', 'blob', '--stdin'];
-    late final Process process;
-    try {
-      process = await Process.start(
-        'git',
-        arguments,
-        workingDirectory: directory.path,
-      );
-    } on ProcessException catch (error) {
-      throw GitProcessException(
-        arguments: arguments,
-        exitCode: error.errorCode,
-        stderr: '',
-        cause: error,
-      );
-    }
+    final process = await _startGit(arguments);
 
     final stdoutFuture = process.stdout.transform(utf8.decoder).join();
     final stderrFuture = process.stderr.transform(utf8.decoder).join();
     var bytesWritten = 0;
     var completed = false;
+    var timedOut = false;
+    final timeout = commandTimeout;
+    final timer = timeout == null
+        ? null
+        : Timer(timeout, () {
+            timedOut = true;
+            process.kill();
+          });
 
     Stream<List<int>> validatedContent() async* {
       await for (final chunk in content) {
@@ -766,12 +781,26 @@ class NativeGitBackend implements GitBackend {
     }
 
     try {
-      await process.stdin.addStream(validatedContent());
-      await process.stdin.close();
+      try {
+        await process.stdin.addStream(validatedContent());
+      } on SocketException {
+        // Child process may have exited early or been killed on timeout.
+      } on IOException {
+        // The child process may have closed its stdin pipe early.
+      }
+      await _closeStdinQuietly(process);
       final output = await stdoutFuture;
       final stderr = await stderrFuture;
       final exitCode = await process.exitCode;
       completed = true;
+      if (timedOut) {
+        throw GitProcessException(
+          arguments: arguments,
+          exitCode: exitCode,
+          stderr: _timeoutStderr(timeout!, stderr),
+          timedOut: true,
+        );
+      }
       if (exitCode != 0) {
         throw GitProcessException(
           arguments: arguments,
@@ -783,16 +812,14 @@ class NativeGitBackend implements GitBackend {
     } on Object catch (_) {
       if (!completed) {
         process.kill();
-        try {
-          await process.stdin.close();
-        } on Object {
-          // The process may already have closed its input pipe.
-        }
+        await _closeStdinQuietly(process);
         await process.exitCode;
-        await stdoutFuture;
-        await stderrFuture;
+        await stdoutFuture.catchError((Object _) => '');
+        await stderrFuture.catchError((Object _) => '');
       }
       rethrow;
+    } finally {
+      timer?.cancel();
     }
   }
 
@@ -830,17 +857,13 @@ class NativeGitBackend implements GitBackend {
     await _runGit(['gc']);
   }
 
-  Future<ProcessResult> _runGit(
+  Future<Process> _startGit(
     List<String> arguments, {
-    List<int>? input,
     Map<String, String>? environment,
-    bool binaryOutput = false,
-    bool checkExitCode = true,
   }) async {
-    late final Process process;
     try {
-      process = await Process.start(
-        'git',
+      return await Process.start(
+        executable,
         arguments,
         workingDirectory: directory.path,
         environment: environment,
@@ -853,28 +876,129 @@ class NativeGitBackend implements GitBackend {
         cause: error,
       );
     }
-    final stdoutFuture = process.stdout.expand((chunk) => chunk).toList();
-    final stderrFuture = process.stderr.transform(utf8.decoder).join();
-    if (input != null) process.stdin.add(input);
-    await process.stdin.close();
+  }
 
-    final stdoutBytes = await stdoutFuture;
-    final stderr = await stderrFuture;
-    final exitCode = await process.exitCode;
-    final result = ProcessResult(
-      process.pid,
-      exitCode,
-      binaryOutput ? Uint8List.fromList(stdoutBytes) : utf8.decode(stdoutBytes),
-      stderr,
+  Future<ProcessResult> _runGit(
+    List<String> arguments, {
+    List<int>? input,
+    Map<String, String>? environment,
+    bool binaryOutput = false,
+    bool checkExitCode = true,
+  }) async {
+    final process = await _startGit(arguments, environment: environment);
+    final stdoutBuilder = BytesBuilder(copy: false);
+    final stderrBuffer = StringBuffer();
+    final stdoutDone = Completer<void>();
+    final stderrDone = Completer<void>();
+
+    final stdoutSubscription = process.stdout.listen(
+      stdoutBuilder.add,
+      onDone: () {
+        if (!stdoutDone.isCompleted) stdoutDone.complete();
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        if (!stdoutDone.isCompleted) {
+          stdoutDone.completeError(error, stackTrace);
+        }
+      },
     );
-    if (checkExitCode && result.exitCode != 0) {
-      throw GitProcessException(
-        arguments: arguments,
-        stderr: result.stderr as String,
-        exitCode: result.exitCode,
-      );
+    final stderrSubscription = process.stderr
+        .transform(utf8.decoder)
+        .listen(
+          stderrBuffer.write,
+          onDone: () {
+            if (!stderrDone.isCompleted) stderrDone.complete();
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!stderrDone.isCompleted) {
+              stderrDone.completeError(error, stackTrace);
+            }
+          },
+        );
+
+    final timeout = commandTimeout;
+    var timedOut = false;
+    Timer? timer;
+    if (timeout != null) {
+      timer = Timer(timeout, () {
+        timedOut = true;
+        process.kill();
+        if (!stdoutDone.isCompleted) stdoutDone.complete();
+        if (!stderrDone.isCompleted) stderrDone.complete();
+      });
     }
-    return result;
+
+    try {
+      if (input != null) {
+        try {
+          process.stdin.add(input);
+        } on Object {
+          // The process may have exited before reading stdin.
+        }
+      }
+      await _closeStdinQuietly(process);
+
+      await Future.wait([stdoutDone.future, stderrDone.future]);
+      if (timedOut) {
+        await stdoutSubscription.cancel();
+        await stderrSubscription.cancel();
+        final exitCode = await process.exitCode.timeout(
+          const Duration(milliseconds: 200),
+          onTimeout: () {
+            process.kill(ProcessSignal.sigkill);
+            return -1;
+          },
+        );
+        throw GitProcessException(
+          arguments: arguments,
+          exitCode: exitCode,
+          stderr: _timeoutStderr(timeout!, stderrBuffer.toString()),
+          timedOut: true,
+        );
+      }
+
+      final exitCode = await process.exitCode;
+      final stdoutBytes = stdoutBuilder.takeBytes();
+      final stderr = stderrBuffer.toString();
+      final result = ProcessResult(
+        process.pid,
+        exitCode,
+        binaryOutput ? stdoutBytes : utf8.decode(stdoutBytes),
+        stderr,
+      );
+      if (checkExitCode && result.exitCode != 0) {
+        throw GitProcessException(
+          arguments: arguments,
+          stderr: result.stderr as String,
+          exitCode: result.exitCode,
+        );
+      }
+      return result;
+    } on Object {
+      if (!timedOut) {
+        process.kill();
+        await _closeStdinQuietly(process);
+      }
+      await stdoutSubscription.cancel();
+      await stderrSubscription.cancel();
+      rethrow;
+    } finally {
+      timer?.cancel();
+    }
+  }
+
+  static Future<void> _closeStdinQuietly(Process process) async {
+    try {
+      await process.stdin.close();
+    } on Object {
+      // The process may already have closed its input pipe.
+    }
+  }
+
+  static String _timeoutStderr(Duration timeout, String stderr) {
+    final trimmed = stderr.trim();
+    final prefix = 'Git subprocess exceeded timeout of $timeout.';
+    return trimmed.isEmpty ? prefix : '$prefix $trimmed';
   }
 
   static Uint8List _bytes(Object? value) =>
