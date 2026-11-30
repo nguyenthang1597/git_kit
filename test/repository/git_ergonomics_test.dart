@@ -83,7 +83,11 @@ void main() {
         final repoDir = Directory(
           '${temporaryDirectory.path}/history_${backendType.name}',
         );
-        final repo = await GitRepository.init(repoDir, backend: backendType);
+        final repo = await GitRepository.init(
+          repoDir,
+          backend: backendType,
+          initialBranch: 'main',
+        );
 
         // Unborn HEAD returns 0 commits.
         expect(await repo.commitCount(), 0);
@@ -196,7 +200,11 @@ void main() {
         final repoDir = Directory(
           '${temporaryDirectory.path}/tracking_${backendType.name}',
         );
-        final repo = await GitRepository.init(repoDir, backend: backendType);
+        final repo = await GitRepository.init(
+          repoDir,
+          backend: backendType,
+          initialBranch: 'main',
+        );
         final c1 = await _makeCommit(repo, 'c1', parents: const []);
         final c2 = await _makeCommit(repo, 'c2', parents: [c1]);
         final c3 = await _makeCommit(repo, 'c3', parents: [c1]);

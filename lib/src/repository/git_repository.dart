@@ -1176,7 +1176,7 @@ class GitRepository {
   /// Works identically across both the pure-Dart and native Git backends.
   Future<List<GitWorktree>> listWorktrees() async {
     final layout = await _resolveGitLayout();
-    final commonDir = layout.commonDir;
+    final commonDir = Directory(_canonicalDirectoryPath(layout.commonDir));
     final bareValue = (await getConfig('core.bare'))?.toLowerCase();
     final configuredBare = const {'true', 'yes', 'on', '1'}.contains(bareValue);
     final mainIsBare = layout.isBare || configuredBare;
@@ -1185,15 +1185,17 @@ class GitRepository {
     if (mainIsBare) {
       mainDirectory = commonDir;
     } else if (!layout.isSecondary) {
-      mainDirectory = Directory(normalizeFilePath(directory.absolute.path));
+      mainDirectory = Directory(_canonicalDirectoryPath(directory));
     } else {
       final configuredWorktree = await getConfig('core.worktree');
       if (configuredWorktree != null && configuredWorktree.isNotEmpty) {
         mainDirectory = Directory(
-          resolveFilePath(commonDir.path, configuredWorktree),
+          _canonicalDirectoryPath(
+            Directory(resolveFilePath(commonDir.path, configuredWorktree)),
+          ),
         );
       } else {
-        mainDirectory = Directory(normalizeFilePath(commonDir.parent.path));
+        mainDirectory = Directory(_canonicalDirectoryPath(commonDir.parent));
       }
     }
 
@@ -1228,7 +1230,7 @@ class GitRepository {
       if (rawGitDir.isEmpty) continue;
       final dotGitPath = resolveFilePath(adminDir.path, rawGitDir);
       final worktreeDir = Directory(
-        normalizeFilePath(File(dotGitPath).parent.path),
+        _canonicalDirectoryPath(Directory(File(dotGitPath).parent.path)),
       );
       final isLocked = File('${adminDir.path}${Platform.pathSeparator}locked')
           .existsSync();
@@ -1237,7 +1239,7 @@ class GitRepository {
       worktrees.add(
         GitWorktree(
           directory: worktreeDir,
-          gitDirectory: Directory(normalizeFilePath(adminDir.path)),
+          gitDirectory: Directory(_canonicalDirectoryPath(adminDir)),
           isMain: false,
           head: await _readWorktreeHead(adminDir),
           isLocked: isLocked,
