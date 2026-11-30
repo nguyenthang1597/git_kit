@@ -1,3 +1,8 @@
+## 0.1.1
+
+- Update package `repository` and `issue_tracker` metadata to point to
+  `https://github.com/nguyenthang1597/git_kit`.
+
 ## 0.1.0
 
 Initial pre-1.0 release of `git_kit`.
