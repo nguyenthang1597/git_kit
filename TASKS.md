@@ -76,7 +76,7 @@ tests in this repository; it does not imply full Git compatibility.
       buffered fallback for packed objects.
 - [x] Add SHA-256 repository support throughout IDs, object serialization,
       native command handling, and repository format detection.
-- [ ] Benchmark object reads/writes and large repository traversal.
+- [x] Benchmark object reads/writes and large repository traversal.
 
 ## P2 — Remotes and transport
 

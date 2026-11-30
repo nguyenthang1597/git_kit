@@ -222,3 +222,24 @@ subprocess pipes. `repack()` delegates to `git repack -a -d`, and
 `GitOperationNotSupportedException` with the pure-Dart backend. Garbage
 collection follows Git's normal behavior and may eventually prune unreachable
 objects.
+
+## Benchmarks
+
+Run the reproducible local benchmark harness with the pure-Dart backend:
+
+```sh
+dart run tool/benchmark.dart
+```
+
+The defaults write/read 1,000 unique blobs and traverse a 1,000-commit linear
+history in temporary repositories. Configure workload sizes with
+`--objects=COUNT`, `--payload-bytes=COUNT`, and `--commits=COUNT`. To measure the
+native backend, pass `--backend=native` (Git must be installed); for example:
+
+```sh
+dart run tool/benchmark.dart --backend=native --objects=100 --commits=200
+```
+
+Fixture generation is excluded from timings. Reads and history traversal use
+warm object caches, so these results are comparative local measurements, not
+cold-storage performance claims or test thresholds.
