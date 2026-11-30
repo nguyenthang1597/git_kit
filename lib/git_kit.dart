@@ -17,6 +17,7 @@ export 'src/objects/tree_entry.dart';
 // Repository backends
 export 'src/repository/dart_git_backend.dart';
 export 'src/repository/git_backend.dart';
+export 'src/repository/git_branch_tracking.dart';
 export 'src/repository/git_diff.dart';
 export 'src/repository/git_exception.dart';
 export 'src/repository/git_head.dart';
@@ -25,4 +26,5 @@ export 'src/repository/git_named_ref.dart';
 export 'src/repository/git_remote.dart';
 export 'src/repository/git_repository.dart';
 export 'src/repository/git_status.dart';
+export 'src/repository/git_worktree.dart';
 export 'src/repository/native_git_backend.dart';

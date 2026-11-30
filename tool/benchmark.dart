@@ -182,9 +182,9 @@ final class _BenchmarkOptions {
   }
 
   final GitBackendType backend;
+  final int commits;
   final int objects;
   final int payloadBytes;
-  final int commits;
 }
 
 int _parseInt(String name, String value) {

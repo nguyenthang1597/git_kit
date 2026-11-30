@@ -7,11 +7,15 @@ installed native `git` executable.
 ## Features
 
 - Serialize Git blobs, trees, commits, and annotated tags.
-- Initialize and open SHA-1 and SHA-256 repositories.
+- Initialize (with optional custom `initialBranch`) and open SHA-1 and SHA-256
+  repositories.
 - Write and read loose Git objects using interchangeable backends.
 - Read packed objects in pure Dart, including base objects and OFS/REF deltas.
 - Stream blob content into and out of a repository.
-- List, create, and delete branches and lightweight or annotated tags.
+- Inspect history, ancestry, commit counts, and ahead/behind divergence.
+- List, create, and delete branches, upstream tracking configs, and tags.
+- Inspect worktrees on both backends, and add/remove linked worktrees via
+  native Git.
 - Configure and list remotes on both backends, and fetch/push via native Git.
 - Use native Git when available, or store objects using Dart filesystem and zlib
   APIs without a Git executable.
@@ -45,8 +49,14 @@ I/O to the installed `git` command:
 final repository = await GitRepository.init(
   Directory('my_repo'),
   backend: GitBackendType.native,
+  initialBranch: 'main',
 );
 ```
+
+When you need a specialized Git command not yet modeled on `GitRepository`,
+`NativeGitBackend.runGit(arguments)` provides a typed escape hatch that honors
+`directory`, `executable`, and `commandTimeout` and throws
+`GitProcessException` on failure or timeout.
 
 `GitRepository.open(directory, backend: ...)` opens an existing repository and
 searches parent directories when called below the repository root.
@@ -81,7 +91,10 @@ Use `readCommit`/`requireCommit`, `readTree`/`requireTree`, and
 commit's root tree, and `readCommitPath` resolves slash-separated paths within
 that snapshot. `walkHistory` starts at HEAD by default and traverses all parents
 in deterministic depth-first parent order; `firstParentOnly` limits traversal to
-the first parent, and `limit` caps the number of returned commits.
+the first parent, and `limit` caps the number of returned commits. For common
+graph queries without loading full commit lists into memory, use
+`isAncestor(ancestor, descendant)`, `commitCount(from: ..., firstParentOnly: ...)`,
+and `commitsAheadBehind(local, remote)` (returning `GitAheadBehind`).
 
 Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
@@ -242,7 +255,21 @@ passing `null` to `setRemotePushUrl` clears `remote.<name>.pushurl`.
 `removeRemote` removes the `[remote "<name>"]` config section and its
 remote-tracking refs (loose refs only in the pure-Dart backend).
 `listRemoteBranches` excludes symbolic `HEAD` pointers such as
-`refs/remotes/origin/HEAD`.
+`refs/remotes/origin/HEAD`. Use `remoteDefaultBranch(remote)` to read the
+default branch short name from `refs/remotes/<remote>/HEAD`,
+`setBranchUpstream(branch, remote: ..., mergeRef: ...)` to configure
+`branch.<name>.remote` and `branch.<name>.merge`, and `branchTracking(branch)`
+to inspect the resolved tracking ref and `GitAheadBehind` counts.
+
+## Worktrees
+
+Both backends support `isSecondaryWorktree()` and `listWorktrees()`, returning
+`GitWorktree` entries for the primary worktree (or bare repository) and all
+linked worktrees registered under `<commondir>/worktrees` (including their
+`HEAD`, lock state, and prunable status). Creating and removing linked
+worktrees with `addWorktree(path, branch: ..., commitId: ..., createBranch: ...)`
+and `removeWorktree(path, force: ...)` delegate to native Git and throw
+`GitOperationNotSupportedException` on the pure-Dart backend.
 
 Pure-Dart network and wire-protocol transport is explicitly out of scope:
 packfile writing, Git protocol negotiation, SSH/TLS, and credential management
@@ -267,8 +294,8 @@ and `GitBackendType.native`. Operations fall into three categories:
 
 | Category | Operations | Semantics |
 | --- | --- | --- |
-| **Identical across both backends** | `init`, `open`, SHA-1 & SHA-256 object R/W, typed object parsing, packfile reading, `readIndex`/`writeIndex`, `stage`/`unstage`/`writeIndexTree`, `status`, `checkout`/`checkoutBranch`/`reset`, `diff*`/`toPatch`/`applyPatch`, `mergeBase`/`planMerge`/`planCherryPick`/`planRevert`, loose refs & `HEAD`, `listBranches`/`createBranch`/`deleteBranch`, `listTags`/`createTag`/`deleteTag`, `createCommit` CAS, `walkHistory`, local `getConfig`/`setConfig`, remote CRUD (`listRemotes`/`getRemote`/`addRemote`/`setRemoteUrl`/`setRemotePushUrl`/`removeRemote`/`listRemoteBranches`) | Must produce the same repository state, validation errors, and typed `GitException` subclasses on both backends. |
-| **Native-only** | `repack()`, `garbageCollect()`, `fetch()`, `push()` | Delegated to the native `git` executable; throw `GitOperationNotSupportedException` on `GitBackendType.dart`. |
+| **Identical across both backends** | `init` (including `initialBranch`), `open`, SHA-1 & SHA-256 object R/W, typed object parsing, packfile reading, `readIndex`/`writeIndex`, `stage`/`unstage`/`writeIndexTree`, `status`, `checkout`/`checkoutBranch`/`reset`, `diff*`/`toPatch`/`applyPatch`, `mergeBase`/`planMerge`/`planCherryPick`/`planRevert`, loose refs & `HEAD`, `listBranches`/`createBranch`/`deleteBranch`, `branchTracking`/`setBranchUpstream`/`remoteDefaultBranch`, `isSecondaryWorktree`/`listWorktrees`, `listTags`/`createTag`/`deleteTag`, `createCommit` CAS, `walkHistory`/`isAncestor`/`commitCount`/`commitsAheadBehind`, local `getConfig`/`setConfig`, remote CRUD (`listRemotes`/`getRemote`/`addRemote`/`setRemoteUrl`/`setRemotePushUrl`/`removeRemote`/`listRemoteBranches`) | Must produce the same repository state, validation errors, and typed `GitException` subclasses on both backends. |
+| **Native-only** | `repack()`, `garbageCollect()`, `fetch()`, `push()`, `addWorktree()`, `removeWorktree()`, `NativeGitBackend.runGit()` | Delegated to the native `git` executable; repository methods throw `GitOperationNotSupportedException` on `GitBackendType.dart`. |
 | **Documented backend differences** | Packed refs, reflogs, config includes, blob read streaming, Git env overrides | Native Git reads packed refs, honors repository reflog config, evaluates config includes, and uses subprocess pipes for blob streaming. Pure Dart reads/lists loose refs only, does not write reflogs or evaluate config includes, streams loose blobs with a buffered fallback for packed blobs, and supports `GIT_OBJECT_DIRECTORY` (and `DartGitBackend.objectDirectory`) plus `objects/info/alternates` rather than `GIT_DIR` / `GIT_ALTERNATE_OBJECT_DIRECTORIES`. |
 
 ## Platform support
@@ -293,7 +320,8 @@ Platform-specific notes:
   where symbolic link creation is permitted; symlinked parent directories inside
   a worktree are rejected on all platforms.
 - **Native Git versions**: `GitBackendType.native` targets Git **2.20+** for
-  SHA-1 repositories and Git **2.29+** for SHA-256 (`--object-format=sha256`).
+  SHA-1 repositories, **2.28+** when passing `initialBranch` to
+  `GitRepository.init`, and **2.29+** for SHA-256 (`--object-format=sha256`).
   CI validates interoperability fixtures across Ubuntu stock Git releases and
   latest Git.
 

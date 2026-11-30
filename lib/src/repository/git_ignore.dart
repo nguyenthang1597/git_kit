@@ -11,11 +11,11 @@ final class GitIgnoreRule {
     required this.pattern,
   });
 
-  final String baseDirectory;
-  final bool negated;
-  final bool directoryOnly;
   final bool anchored;
+  final String baseDirectory;
+  final bool directoryOnly;
   final bool hasSlash;
+  final bool negated;
   final RegExp pattern;
 
   static GitIgnoreRule? parse(String line, String baseDirectory) {

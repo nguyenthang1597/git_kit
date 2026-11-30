@@ -199,12 +199,12 @@ class GitIndex {
     );
   }
 
-  static final _extensionSignaturePattern = RegExp(r'^[A-Za-z]{4}$');
-
   final List<GitIndexEntry> entries;
   final List<GitIndexExtension> extensions;
   final GitHashAlgorithm hashAlgorithm;
   final int version;
+
+  static final _extensionSignaturePattern = RegExp(r'^[A-Za-z]{4}$');
 
   /// Encodes the index and appends its checksum.
   Uint8List encode() {
@@ -377,7 +377,6 @@ class GitIndex {
             (component) =>
                 component.isEmpty || component == '.' || component == '..',
           );
-
   static void _validateEntryOrder(List<GitIndexEntry> entries) {
     if (entries.length < 2) return;
     var previousBytes = utf8.encode(entries.first.path);
@@ -527,12 +526,12 @@ class _IndexReader {
   new(this.bytes, this.limit) : _byteData = ByteData.sublistView(bytes);
 
   final Uint8List bytes;
-  final ByteData _byteData;
   final int limit;
   int offset = 0;
 
-  int get remaining => limit - offset;
+  final ByteData _byteData;
 
+  int get remaining => limit - offset;
   Uint8List readBytes(int length) {
     if (length < 0 || length > remaining) {
       throw const GitIndexFormatException('Git index is truncated.');
@@ -581,13 +580,6 @@ class _IndexReader {
     return value;
   }
 
-  int _readByte() {
-    if (remaining < 1) {
-      throw const GitIndexFormatException('Git index is truncated.');
-    }
-    return bytes[offset++];
-  }
-
   int readVarint() {
     var byte = _readByte();
     var value = byte & 0x7f;
@@ -597,5 +589,12 @@ class _IndexReader {
       value = (value << 7) | (byte & 0x7f);
     }
     return value;
+  }
+
+  int _readByte() {
+    if (remaining < 1) {
+      throw const GitIndexFormatException('Git index is truncated.');
+    }
+    return bytes[offset++];
   }
 }

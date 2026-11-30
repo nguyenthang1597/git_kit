@@ -36,13 +36,12 @@ class GitMergeResult {
          }),
        );
 
-  /// Entries selected without conflict. Conflict paths are excluded.
-  final List<GitIndexEntry> entries;
-
-  final List<GitMergeConflict> conflicts;
-
   /// Commit whose tree is used as the three-way merge base.
   final GitObjectId baseCommitId;
+  final List<GitMergeConflict> conflicts;
+
+  /// Entries selected without conflict. Conflict paths are excluded.
+  final List<GitIndexEntry> entries;
 
   bool get hasConflicts => conflicts.isNotEmpty;
   bool get isClean => conflicts.isEmpty;

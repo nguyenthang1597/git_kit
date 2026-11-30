@@ -15,10 +15,6 @@ class GitTree extends GitObject {
   final List<GitTreeEntry> entries;
 
   @override
-  Iterable<GitObjectId> get referencedObjectIds =>
-      entries.map((entry) => entry.objectId);
-
-  @override
   Uint8List encode() {
     final sorted = [...entries]..sort(_compareEntries);
 
@@ -35,6 +31,9 @@ class GitTree extends GitObject {
     return builder.takeBytes();
   }
 
+  @override
+  Iterable<GitObjectId> get referencedObjectIds =>
+      entries.map((entry) => entry.objectId);
   @override
   GitObjectType get type => GitObjectType.tree;
 

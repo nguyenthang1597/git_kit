@@ -38,6 +38,17 @@ abstract final class GitReferenceName {
   }
 }
 
+/// Validates a short local branch name (for example, `main` or `topic/fix`).
+void validateBranchName(String name) {
+  if (name.startsWith('-') || name == 'HEAD') {
+    throw GitReferenceFormatException(
+      'refs/heads/$name',
+      'Invalid Git branch name.',
+    );
+  }
+  GitReferenceName.validate('refs/heads/$name');
+}
+
 /// Writes a ref value using the pure-Dart backend's Git-compatible lock file.
 Future<T> withLooseReferenceLock<T>({
   required String name,

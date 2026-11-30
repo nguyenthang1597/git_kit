@@ -33,11 +33,11 @@ class GitIndexEntry {
   final bool hasExtendedFlags;
   final int inode;
   final GitFileMode mode;
+  final int mtimeNanoseconds;
+  final int mtimeSeconds;
   final GitObjectId objectId;
   final String path;
   final int size;
   final int stage;
   final int uid;
-  final int mtimeNanoseconds;
-  final int mtimeSeconds;
 }

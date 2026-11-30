@@ -15,6 +15,7 @@ import 'package:git_kit/src/objects/tree.dart';
 import 'package:git_kit/src/objects/tree_entry.dart';
 import 'package:git_kit/src/repository/dart_git_backend.dart';
 import 'package:git_kit/src/repository/git_backend.dart';
+import 'package:git_kit/src/repository/git_branch_tracking.dart';
 import 'package:git_kit/src/repository/git_diff.dart';
 import 'package:git_kit/src/repository/git_exception.dart';
 import 'package:git_kit/src/repository/git_head.dart';
@@ -28,6 +29,7 @@ import 'package:git_kit/src/repository/git_reference.dart';
 import 'package:git_kit/src/repository/git_remote.dart';
 import 'package:git_kit/src/repository/git_remote_config.dart';
 import 'package:git_kit/src/repository/git_status.dart';
+import 'package:git_kit/src/repository/git_worktree.dart';
 import 'package:git_kit/src/repository/native_git_backend.dart';
 
 /// A Git repository with a selectable native-Git or pure-Dart object backend.
@@ -39,6 +41,15 @@ class GitRepository {
   new withBackend({required this.backend, required Directory directory})
     : directory = directory.absolute;
 
+  final GitBackend backend;
+  final Directory directory;
+
+  static final _gitDirFilePattern = RegExp(
+    r'^gitdir:\s*(.+?)\s*$',
+    multiLine: true,
+  );
+  static final _windowsDrivePrefixPattern = RegExp('^[A-Za-z]:');
+
   /// Initializes a repository at [directory].
   ///
   /// The pure-Dart backend is the default and does not require the Git
@@ -49,6 +60,7 @@ class GitRepository {
     Directory directory, {
     GitBackendType backend = GitBackendType.dart,
     GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+    String? initialBranch,
     Duration? commandTimeout,
   }) async {
     final instance = _createBackend(
@@ -56,7 +68,10 @@ class GitRepository {
       backend,
       commandTimeout: commandTimeout,
     );
-    await instance.initialize(hashAlgorithm: hashAlgorithm);
+    await instance.initialize(
+      hashAlgorithm: hashAlgorithm,
+      initialBranch: initialBranch,
+    );
     return GitRepository._(instance, directory.absolute);
   }
 
@@ -91,15 +106,6 @@ class GitRepository {
 
     throw GitRepositoryNotFoundException(directory.path);
   }
-
-  static final _windowsDrivePrefixPattern = RegExp('^[A-Za-z]:');
-  static final _gitDirFilePattern = RegExp(
-    r'^gitdir:\s*(.+?)\s*$',
-    multiLine: true,
-  );
-
-  final GitBackend backend;
-  final Directory directory;
 
   /// Returns the repository's configured object hash algorithm.
   Future<GitHashAlgorithm> get hashAlgorithm => backend.hashAlgorithm;
@@ -465,79 +471,6 @@ class GitRepository {
     );
   }
 
-  GitMergeResult _planMergeEntries({
-    required GitObjectId baseCommitId,
-    required Map<String, GitIndexEntry> baseEntries,
-    required Map<String, GitIndexEntry> oursEntries,
-    required Map<String, GitIndexEntry> theirsEntries,
-  }) {
-    final paths = <String>{
-      ...baseEntries.keys,
-      ...oursEntries.keys,
-      ...theirsEntries.keys,
-    }.toList()..sort();
-    final mergedEntries = <String, GitIndexEntry>{};
-    final conflicts = <GitMergeConflict>[];
-    for (final path in paths) {
-      final base = baseEntries[path];
-      final ours = oursEntries[path];
-      final theirs = theirsEntries[path];
-      if (_sameSnapshotEntry(ours, theirs)) {
-        if (ours != null) mergedEntries[path] = ours;
-      } else if (_sameSnapshotEntry(base, ours)) {
-        if (theirs != null) mergedEntries[path] = theirs;
-      } else if (_sameSnapshotEntry(base, theirs)) {
-        if (ours != null) mergedEntries[path] = ours;
-      } else {
-        conflicts.add(
-          GitMergeConflict(
-            path: path,
-            baseEntry: base,
-            oursEntry: ours,
-            theirsEntry: theirs,
-          ),
-        );
-      }
-    }
-    final occupiedPaths = <String>{
-      ...mergedEntries.keys,
-      ...conflicts.map((conflict) => conflict.path),
-    };
-    final pathCollisions = <String>{};
-    for (final path in occupiedPaths) {
-      var parent = '';
-      final components = path.split('/');
-      for (final component in components.take(components.length - 1)) {
-        parent = parent.isEmpty ? component : '$parent/$component';
-        if (occupiedPaths.contains(parent) &&
-            (mergedEntries.containsKey(path) ||
-                mergedEntries.containsKey(parent))) {
-          pathCollisions
-            ..add(parent)
-            ..add(path);
-        }
-      }
-    }
-    for (final path in pathCollisions) {
-      mergedEntries.remove(path);
-      conflicts
-        ..removeWhere((conflict) => conflict.path == path)
-        ..add(
-          GitMergeConflict(
-            path: path,
-            baseEntry: baseEntries[path],
-            oursEntry: oursEntries[path],
-            theirsEntry: theirsEntries[path],
-          ),
-        );
-    }
-    return GitMergeResult(
-      baseCommitId: baseCommitId,
-      entries: mergedEntries.values.toList(),
-      conflicts: conflicts,
-    );
-  }
-
   /// Applies a full-file text patch to the worktree without staging it.
   ///
   /// The patch must use the single-hunk format produced by [GitDiff.toPatch].
@@ -835,6 +768,78 @@ class GitRepository {
     return commits;
   }
 
+  /// Returns whether [ancestor] is an ancestor of [descendant] (including when
+  /// both IDs refer to the same commit).
+  ///
+  /// Throws if either ID does not identify an existing commit object.
+  Future<bool> isAncestor(GitObjectId ancestor, GitObjectId descendant) async {
+    await requireCommit(ancestor);
+    final startCommit = await requireCommit(descendant);
+    if (ancestor == descendant) return true;
+    final visited = <GitObjectId>{descendant};
+    final pending = <GitObjectId>[...startCommit.parentIds];
+    for (var index = 0; index < pending.length; index++) {
+      final id = pending[index];
+      if (id == ancestor) return true;
+      if (!visited.add(id)) continue;
+      final commit = await requireCommit(id);
+      pending.addAll(commit.parentIds);
+    }
+    return false;
+  }
+
+  /// Counts unique commits reachable from [from] (or `HEAD` when omitted).
+  ///
+  /// Returns `0` when [from] is omitted and `HEAD` is unborn. Set
+  /// [firstParentOnly] to follow only the first parent of each commit.
+  Future<int> commitCount({
+    GitObjectId? from,
+    bool firstParentOnly = false,
+  }) async {
+    final startId = from ?? await resolveRef('HEAD');
+    if (startId == null) return 0;
+    final visited = <GitObjectId>{};
+    final pending = <GitObjectId>[startId];
+    while (pending.isNotEmpty) {
+      final id = pending.removeLast();
+      if (!visited.add(id)) continue;
+      final commit = await requireCommit(id);
+      if (firstParentOnly) {
+        if (commit.parentIds.isNotEmpty) {
+          pending.add(commit.parentIds.first);
+        }
+      } else {
+        pending.addAll(commit.parentIds);
+      }
+    }
+    return visited.length;
+  }
+
+  /// Computes how many commits [local] is ahead of and behind [remote].
+  ///
+  /// Matches `git rev-list --left-right --count <local>...<remote>` using
+  /// exact commit-graph reachability. Throws if either ID is missing or does
+  /// not identify a commit.
+  Future<GitAheadBehind> commitsAheadBehind(
+    GitObjectId local,
+    GitObjectId remote,
+  ) async {
+    await requireCommit(local);
+    await requireCommit(remote);
+    if (local == remote) return const GitAheadBehind(ahead: 0, behind: 0);
+    final localReachable = await _reachableCommits(local);
+    final remoteReachable = await _reachableCommits(remote);
+    var ahead = 0;
+    for (final id in localReachable) {
+      if (!remoteReachable.contains(id)) ahead++;
+    }
+    var behind = 0;
+    for (final id in remoteReachable) {
+      if (!localReachable.contains(id)) behind++;
+    }
+    return GitAheadBehind(ahead: ahead, behind: behind);
+  }
+
   /// Reads an object by ID, throwing when it is absent.
   Future<GitStoredObject> requireObject(GitObjectId id) async {
     final object = await readObject(id);
@@ -872,56 +877,6 @@ class GitRepository {
       throw GitWorktreeConflictException(sorted);
     }
     return await _writeTreeFromIndexEntries(index.entries);
-  }
-
-  Future<GitObjectId> _writeTreeFromIndexEntries(
-    List<GitIndexEntry> entries,
-  ) async {
-    final files = <String, GitIndexEntry>{};
-    final subdirectories = <String, List<GitIndexEntry>>{};
-    for (final entry in entries) {
-      final slash = entry.path.indexOf('/');
-      if (slash < 0) {
-        files[entry.path] = entry;
-      } else {
-        final directoryName = entry.path.substring(0, slash);
-        final childPath = entry.path.substring(slash + 1);
-        subdirectories
-            .putIfAbsent(directoryName, () => <GitIndexEntry>[])
-            .add(
-              GitIndexEntry(
-                path: childPath,
-                mode: entry.mode,
-                objectId: entry.objectId,
-              ),
-            );
-      }
-    }
-
-    final treeEntries = <GitTreeEntry>[
-      for (final file in files.entries)
-        GitTreeEntry(
-          name: file.key,
-          mode: file.value.mode,
-          objectId: file.value.objectId,
-        ),
-    ];
-    for (final directory in subdirectories.entries) {
-      if (files.containsKey(directory.key)) {
-        throw GitIndexFormatException(
-          'Index contains both a file and directory named "${directory.key}".',
-        );
-      }
-      final subtreeId = await _writeTreeFromIndexEntries(directory.value);
-      treeEntries.add(
-        GitTreeEntry(
-          name: directory.key,
-          mode: GitFileMode.directory,
-          objectId: subtreeId,
-        ),
-      );
-    }
-    return await writeObject(GitTree(entries: treeEntries));
   }
 
   /// Writes [commit] after verifying its tree and parent commits exist.
@@ -1115,6 +1070,217 @@ class GitRepository {
     return await backend.deleteRef(reference);
   }
 
+  /// Reads upstream tracking configuration and divergence counts for local
+  /// [branch], or returns `null` when no upstream is configured.
+  Future<GitBranchTracking?> branchTracking(String branch) async {
+    final branchRef = _namedRef('refs/heads/', branch);
+    final remote = await getConfig('branch.$branch.remote');
+    final mergeRef = await getConfig('branch.$branch.merge');
+    if (remote == null ||
+        remote.isEmpty ||
+        mergeRef == null ||
+        mergeRef.isEmpty) {
+      return null;
+    }
+
+    final normalizedMergeRef = mergeRef.startsWith('refs/')
+        ? mergeRef
+        : 'refs/heads/$mergeRef';
+    String? trackingRef;
+    if (remote == '.') {
+      trackingRef = normalizedMergeRef;
+    } else {
+      for (final configured in await listRemotes()) {
+        if (configured.name == remote) {
+          trackingRef = _mapTrackingRef(
+            normalizedMergeRef,
+            configured.fetchRefspecs,
+          );
+          break;
+        }
+      }
+    }
+
+    final localCommitId = await resolveRef(branchRef);
+    final upstreamCommitId = trackingRef == null
+        ? null
+        : await resolveRef(trackingRef);
+    final aheadBehind = localCommitId != null && upstreamCommitId != null
+        ? await commitsAheadBehind(localCommitId, upstreamCommitId)
+        : null;
+
+    return GitBranchTracking(
+      branch: branch,
+      remote: remote,
+      mergeRef: mergeRef,
+      trackingRef: trackingRef,
+      localCommitId: localCommitId,
+      upstreamCommitId: upstreamCommitId,
+      aheadBehind: aheadBehind,
+    );
+  }
+
+  /// Configures upstream tracking for local [branch] to track [remote] and
+  /// [mergeRef] (defaults to `refs/heads/<branch>`).
+  ///
+  /// Pass `remote: '.'` to track another branch in the local repository.
+  /// Throws [GitReferenceNotFoundException] if [branch] does not exist or
+  /// [GitRemoteNotFoundException] if [remote] is not configured.
+  Future<void> setBranchUpstream(
+    String branch, {
+    required String remote,
+    String? mergeRef,
+  }) async {
+    final branchRef = _namedRef('refs/heads/', branch);
+    if (remote != '.') validateRemoteName(remote);
+    final targetMergeRef = mergeRef ?? 'refs/heads/$branch';
+    GitReferenceName.validate(targetMergeRef);
+
+    if (await resolveRef(branchRef) == null) {
+      throw GitReferenceNotFoundException(branchRef);
+    }
+    if (remote != '.' && await getRemote(remote) == null) {
+      throw GitRemoteNotFoundException(remote);
+    }
+
+    await setConfig('branch.$branch.remote', remote);
+    await setConfig('branch.$branch.merge', targetMergeRef);
+  }
+
+  /// Returns the default branch short name advertised by `refs/remotes/<remote>/HEAD`,
+  /// or `null` when that symbolic ref is not present.
+  Future<String?> remoteDefaultBranch(String remote) async {
+    validateRemoteName(remote);
+    final target = await readSymbolicRef('refs/remotes/$remote/HEAD');
+    if (target == null) return null;
+    final remotePrefix = 'refs/remotes/$remote/';
+    if (target.startsWith(remotePrefix)) {
+      return target.substring(remotePrefix.length);
+    }
+    if (target.startsWith('refs/heads/')) {
+      return target.substring('refs/heads/'.length);
+    }
+    return target;
+  }
+
+  /// Returns `true` when this repository is a linked (secondary) worktree
+  /// created with `git worktree add` rather than the primary repository.
+  Future<bool> isSecondaryWorktree() async {
+    final layout = await _resolveGitLayout();
+    return layout.isSecondary;
+  }
+
+  /// Lists the primary worktree (or bare repository) and all linked worktrees
+  /// registered under `<commondir>/worktrees`.
+  ///
+  /// Works identically across both the pure-Dart and native Git backends.
+  Future<List<GitWorktree>> listWorktrees() async {
+    final layout = await _resolveGitLayout();
+    final commonDir = layout.commonDir;
+    final bareValue = (await getConfig('core.bare'))?.toLowerCase();
+    final configuredBare = const {'true', 'yes', 'on', '1'}.contains(bareValue);
+    final mainIsBare = layout.isBare || configuredBare;
+
+    final Directory mainDirectory;
+    if (mainIsBare) {
+      mainDirectory = commonDir;
+    } else if (!layout.isSecondary) {
+      mainDirectory = Directory(normalizeFilePath(directory.absolute.path));
+    } else {
+      final configuredWorktree = await getConfig('core.worktree');
+      if (configuredWorktree != null && configuredWorktree.isNotEmpty) {
+        mainDirectory = Directory(
+          resolveFilePath(commonDir.path, configuredWorktree),
+        );
+      } else {
+        mainDirectory = Directory(normalizeFilePath(commonDir.parent.path));
+      }
+    }
+
+    final worktrees = <GitWorktree>[
+      GitWorktree(
+        directory: mainDirectory,
+        gitDirectory: commonDir,
+        isMain: true,
+        isBare: mainIsBare,
+        head: await _readWorktreeHead(commonDir),
+      ),
+    ];
+
+    final worktreesDir = Directory(
+      '${commonDir.path}${Platform.pathSeparator}worktrees',
+    );
+    if (!worktreesDir.existsSync()) return worktrees;
+
+    final adminDirs =
+        worktreesDir
+            .listSync(followLinks: false)
+            .whereType<Directory>()
+            .toList()
+          ..sort((left, right) => left.path.compareTo(right.path));
+
+    for (final adminDir in adminDirs) {
+      final gitdirFile = File(
+        '${adminDir.path}${Platform.pathSeparator}gitdir',
+      );
+      if (!gitdirFile.existsSync()) continue;
+      final rawGitDir = (await gitdirFile.readAsString()).trim();
+      if (rawGitDir.isEmpty) continue;
+      final dotGitPath = resolveFilePath(adminDir.path, rawGitDir);
+      final worktreeDir = Directory(
+        normalizeFilePath(File(dotGitPath).parent.path),
+      );
+      final isLocked = File('${adminDir.path}${Platform.pathSeparator}locked')
+          .existsSync();
+      final isPrunable =
+          !worktreeDir.existsSync() || !File(dotGitPath).existsSync();
+      worktrees.add(
+        GitWorktree(
+          directory: worktreeDir,
+          gitDirectory: Directory(normalizeFilePath(adminDir.path)),
+          isMain: false,
+          head: await _readWorktreeHead(adminDir),
+          isLocked: isLocked,
+          isPrunable: isPrunable,
+        ),
+      );
+    }
+
+    return worktrees;
+  }
+
+  /// Creates a linked worktree at [path] and returns its [GitWorktree] entry.
+  ///
+  /// Delegates to native Git; throws [GitOperationNotSupportedException] on
+  /// the pure-Dart backend.
+  Future<GitWorktree> addWorktree(
+    Directory path, {
+    String? branch,
+    GitObjectId? commitId,
+    bool createBranch = false,
+  }) async {
+    await backend.addWorktree(
+      path,
+      branch: branch,
+      commitId: commitId,
+      createBranch: createBranch,
+    );
+    for (final worktree in await listWorktrees()) {
+      if (!worktree.isMain && _sameDirectory(worktree.directory, path)) {
+        return worktree;
+      }
+    }
+    throw GitRepositoryNotFoundException(path.path);
+  }
+
+  /// Removes a linked worktree at [path].
+  ///
+  /// Set [force] to remove a worktree with uncommitted local modifications.
+  /// Delegates to native Git; throws [GitOperationNotSupportedException] on
+  /// the pure-Dart backend.
+  Future<void> removeWorktree(Directory path, {bool force = false}) =>
+      backend.removeWorktree(path, force: force);
+
   /// Creates a lightweight tag, or an annotated tag when [tagger] and
   /// [message] are both supplied. Returns the ref's object ID.
   Future<GitObjectId> createTag(
@@ -1191,6 +1357,129 @@ class GitRepository {
 
   /// Detaches HEAD at an existing object.
   Future<void> setHeadDetached(GitObjectId id) => backend.setHeadDetached(id);
+
+  GitMergeResult _planMergeEntries({
+    required GitObjectId baseCommitId,
+    required Map<String, GitIndexEntry> baseEntries,
+    required Map<String, GitIndexEntry> oursEntries,
+    required Map<String, GitIndexEntry> theirsEntries,
+  }) {
+    final paths = <String>{
+      ...baseEntries.keys,
+      ...oursEntries.keys,
+      ...theirsEntries.keys,
+    }.toList()..sort();
+    final mergedEntries = <String, GitIndexEntry>{};
+    final conflicts = <GitMergeConflict>[];
+    for (final path in paths) {
+      final base = baseEntries[path];
+      final ours = oursEntries[path];
+      final theirs = theirsEntries[path];
+      if (_sameSnapshotEntry(ours, theirs)) {
+        if (ours != null) mergedEntries[path] = ours;
+      } else if (_sameSnapshotEntry(base, ours)) {
+        if (theirs != null) mergedEntries[path] = theirs;
+      } else if (_sameSnapshotEntry(base, theirs)) {
+        if (ours != null) mergedEntries[path] = ours;
+      } else {
+        conflicts.add(
+          GitMergeConflict(
+            path: path,
+            baseEntry: base,
+            oursEntry: ours,
+            theirsEntry: theirs,
+          ),
+        );
+      }
+    }
+    final occupiedPaths = <String>{
+      ...mergedEntries.keys,
+      ...conflicts.map((conflict) => conflict.path),
+    };
+    final pathCollisions = <String>{};
+    for (final path in occupiedPaths) {
+      var parent = '';
+      final components = path.split('/');
+      for (final component in components.take(components.length - 1)) {
+        parent = parent.isEmpty ? component : '$parent/$component';
+        if (occupiedPaths.contains(parent) &&
+            (mergedEntries.containsKey(path) ||
+                mergedEntries.containsKey(parent))) {
+          pathCollisions
+            ..add(parent)
+            ..add(path);
+        }
+      }
+    }
+    for (final path in pathCollisions) {
+      mergedEntries.remove(path);
+      conflicts
+        ..removeWhere((conflict) => conflict.path == path)
+        ..add(
+          GitMergeConflict(
+            path: path,
+            baseEntry: baseEntries[path],
+            oursEntry: oursEntries[path],
+            theirsEntry: theirsEntries[path],
+          ),
+        );
+    }
+    return GitMergeResult(
+      baseCommitId: baseCommitId,
+      entries: mergedEntries.values.toList(),
+      conflicts: conflicts,
+    );
+  }
+
+  Future<GitObjectId> _writeTreeFromIndexEntries(
+    List<GitIndexEntry> entries,
+  ) async {
+    final files = <String, GitIndexEntry>{};
+    final subdirectories = <String, List<GitIndexEntry>>{};
+    for (final entry in entries) {
+      final slash = entry.path.indexOf('/');
+      if (slash < 0) {
+        files[entry.path] = entry;
+      } else {
+        final directoryName = entry.path.substring(0, slash);
+        final childPath = entry.path.substring(slash + 1);
+        subdirectories
+            .putIfAbsent(directoryName, () => <GitIndexEntry>[])
+            .add(
+              GitIndexEntry(
+                path: childPath,
+                mode: entry.mode,
+                objectId: entry.objectId,
+              ),
+            );
+      }
+    }
+
+    final treeEntries = <GitTreeEntry>[
+      for (final file in files.entries)
+        GitTreeEntry(
+          name: file.key,
+          mode: file.value.mode,
+          objectId: file.value.objectId,
+        ),
+    ];
+    for (final directory in subdirectories.entries) {
+      if (files.containsKey(directory.key)) {
+        throw GitIndexFormatException(
+          'Index contains both a file and directory named "${directory.key}".',
+        );
+      }
+      final subtreeId = await _writeTreeFromIndexEntries(directory.value);
+      treeEntries.add(
+        GitTreeEntry(
+          name: directory.key,
+          mode: GitFileMode.directory,
+          objectId: subtreeId,
+        ),
+      );
+    }
+    return await writeObject(GitTree(entries: treeEntries));
+  }
 
   Future<void> _requireCleanWorktree() async {
     final currentStatus = await status();
@@ -1466,7 +1755,6 @@ class GitRepository {
       (left == GitFileMode.symbolicLink) !=
           (right == GitFileMode.symbolicLink) ||
       (left == GitFileMode.gitlink) != (right == GitFileMode.gitlink);
-
   Future<Map<GitObjectId, int>> _ancestorDistances(
     GitObjectId startCommitId,
   ) async {
@@ -1486,20 +1774,80 @@ class GitRepository {
     return distances;
   }
 
+  Future<Set<GitObjectId>> _reachableCommits(GitObjectId startCommitId) async {
+    final visited = <GitObjectId>{};
+    final pending = <GitObjectId>[startCommitId];
+    while (pending.isNotEmpty) {
+      final id = pending.removeLast();
+      if (!visited.add(id)) continue;
+      final commit = await requireCommit(id);
+      pending.addAll(commit.parentIds);
+    }
+    return visited;
+  }
+
+  static String? _mapTrackingRef(String mergeRef, List<String> fetchRefspecs) {
+    for (final rawRefspec in fetchRefspecs) {
+      if (rawRefspec.startsWith('^')) continue;
+      final spec = rawRefspec.startsWith('+')
+          ? rawRefspec.substring(1)
+          : rawRefspec;
+      final colon = spec.indexOf(':');
+      if (colon <= 0 || colon == spec.length - 1) continue;
+      final source = spec.substring(0, colon);
+      final destination = spec.substring(colon + 1);
+      if (source.isEmpty || destination.isEmpty) continue;
+
+      String? candidate;
+      if (!source.contains('*') && !destination.contains('*')) {
+        if (source == mergeRef) candidate = destination;
+      } else {
+        final srcStar = source.indexOf('*');
+        final dstStar = destination.indexOf('*');
+        if (srcStar >= 0 &&
+            dstStar >= 0 &&
+            source.indexOf('*', srcStar + 1) < 0 &&
+            destination.indexOf('*', dstStar + 1) < 0) {
+          final srcPrefix = source.substring(0, srcStar);
+          final srcSuffix = source.substring(srcStar + 1);
+          if (mergeRef.startsWith(srcPrefix) &&
+              mergeRef.endsWith(srcSuffix) &&
+              mergeRef.length >= srcPrefix.length + srcSuffix.length) {
+            final matched = mergeRef.substring(
+              srcPrefix.length,
+              mergeRef.length - srcSuffix.length,
+            );
+            candidate =
+                '${destination.substring(0, dstStar)}$matched'
+                '${destination.substring(dstStar + 1)}';
+          }
+        }
+      }
+
+      if (candidate != null) {
+        try {
+          GitReferenceName.validate(candidate);
+          return candidate;
+        } on GitReferenceFormatException {
+          continue;
+        }
+      }
+    }
+    return null;
+  }
+
   static bool _sameSnapshotEntry(GitIndexEntry? left, GitIndexEntry? right) =>
       left == null
       ? right == null
       : right != null &&
             left.objectId == right.objectId &&
             left.mode == right.mode;
-
   static Map<String, GitIndexEntry> _entryMap(
     Iterable<GitIndexEntry> entries,
   ) => {
     for (final entry in entries)
       if (entry.stage == 0) entry.path: entry,
   };
-
   static void _requireResolvedIndex(GitIndex index) {
     if (index.entries.any((entry) => entry.stage != 0)) {
       throw const UnsupportedGitFormatException(
@@ -1566,7 +1914,6 @@ class GitRepository {
   }
 
   static bool _containsNul(List<int> content) => content.contains(0);
-
   static Map<String, String> _detectStagedRenames(
     Map<String, GitStatusChange> changes,
     Map<String, GitIndexEntry> headEntries,
@@ -1651,7 +1998,6 @@ class GitRepository {
   String _absoluteWorktreePath(String relativePath) =>
       '${directory.path}${Platform.pathSeparator}'
       '${relativePath.split('/').join(Platform.pathSeparator)}';
-
   void _checkNoSymlinkParents(String relativePath) {
     final components = relativePath.split('/');
     var parent = '';
@@ -1797,16 +2143,108 @@ class GitRepository {
 
   Future<String?> _gitDirectoryPath() async {
     final marker = '${directory.path}${Platform.pathSeparator}.git';
-    if (Directory(marker).existsSync()) return Directory(marker).path;
+    if (Directory(marker).existsSync()) {
+      return normalizeFilePath(Directory(marker).absolute.path);
+    }
     final markerFile = File(marker);
     if (!markerFile.existsSync()) return null;
     final contents = await markerFile.readAsString();
     final match = _gitDirFilePattern.firstMatch(contents);
     if (match == null) return null;
-    final gitDirectoryPath = match.group(1)!;
-    return isAbsoluteFilePath(gitDirectoryPath)
-        ? gitDirectoryPath
-        : Directory(directory.path).uri.resolve(gitDirectoryPath).toFilePath();
+    return resolveFilePath(directory.absolute.path, match.group(1)!);
+  }
+
+  Future<_ResolvedGitLayout> _resolveGitLayout() async {
+    final marker = '${directory.path}${Platform.pathSeparator}.git';
+    if (Directory(marker).existsSync()) {
+      final gitDir = Directory(
+        normalizeFilePath(Directory(marker).absolute.path),
+      );
+      return _ResolvedGitLayout(
+        gitDir: gitDir,
+        commonDir: gitDir,
+        isSecondary: false,
+        isBare: false,
+      );
+    }
+    final markerFile = File(marker);
+    if (markerFile.existsSync()) {
+      final contents = await markerFile.readAsString();
+      final match = _gitDirFilePattern.firstMatch(contents);
+      if (match == null) {
+        throw GitRepositoryNotFoundException(directory.path);
+      }
+      final gitDir = Directory(
+        resolveFilePath(directory.absolute.path, match.group(1)!),
+      );
+      final commonDirFile = File(
+        '${gitDir.path}${Platform.pathSeparator}commondir',
+      );
+      if (commonDirFile.existsSync()) {
+        final rawCommon = (await commonDirFile.readAsString()).trim();
+        final commonDir = Directory(resolveFilePath(gitDir.path, rawCommon));
+        return _ResolvedGitLayout(
+          gitDir: gitDir,
+          commonDir: commonDir,
+          isSecondary: true,
+          isBare: false,
+        );
+      }
+      return _ResolvedGitLayout(
+        gitDir: gitDir,
+        commonDir: gitDir,
+        isSecondary: false,
+        isBare: false,
+      );
+    }
+    final bareDir = Directory(normalizeFilePath(directory.absolute.path));
+    if (File('${bareDir.path}${Platform.pathSeparator}HEAD').existsSync() &&
+        Directory('${bareDir.path}${Platform.pathSeparator}objects')
+            .existsSync()) {
+      return _ResolvedGitLayout(
+        gitDir: bareDir,
+        commonDir: bareDir,
+        isSecondary: false,
+        isBare: true,
+      );
+    }
+    throw GitRepositoryNotFoundException(directory.path);
+  }
+
+  Future<GitHead?> _readWorktreeHead(Directory worktreeGitDirectory) async {
+    final headFile = File(
+      '${worktreeGitDirectory.path}${Platform.pathSeparator}HEAD',
+    );
+    if (!headFile.existsSync()) return null;
+    final content = (await headFile.readAsString()).trim();
+    if (content.startsWith('ref:')) {
+      final target = content.substring(4).trim();
+      if (target.isEmpty) return null;
+      if (target != 'HEAD') GitReferenceName.validate(target);
+      return GitHead(target: target, objectId: await resolveRef(target));
+    }
+    try {
+      final id = GitObjectId.parse(content, algorithm: await hashAlgorithm);
+      return GitHead(target: null, objectId: id);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  static bool _sameDirectory(Directory left, Directory right) {
+    final leftPath = _canonicalDirectoryPath(left);
+    final rightPath = _canonicalDirectoryPath(right);
+    return Platform.isWindows
+        ? leftPath.toLowerCase() == rightPath.toLowerCase()
+        : leftPath == rightPath;
+  }
+
+  static String _canonicalDirectoryPath(Directory directory) {
+    try {
+      return normalizeFilePath(directory.resolveSymbolicLinksSync());
+    } on FileSystemException {
+      return normalizeFilePath(directory.absolute.path);
+    }
   }
 
   List<GitIgnoreRule> _readIgnoreRules(String relativeDirectory) {
@@ -2017,4 +2455,18 @@ class _CheckoutFile {
   final GitBlob blob;
   final GitIndexEntry entry;
   final String? linkTarget;
+}
+
+class _ResolvedGitLayout {
+  const new({
+    required this.gitDir,
+    required this.commonDir,
+    required this.isSecondary,
+    required this.isBare,
+  });
+
+  final Directory commonDir;
+  final Directory gitDir;
+  final bool isBare;
+  final bool isSecondary;
 }

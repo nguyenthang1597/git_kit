@@ -30,9 +30,6 @@ class GitTag extends GitObject {
   final GitSignature tagger;
 
   @override
-  Iterable<GitObjectId> get referencedObjectIds => [objectId];
-
-  @override
   Uint8List encode() {
     final buffer = StringBuffer()
       ..writeln('object $objectId')
@@ -45,6 +42,8 @@ class GitTag extends GitObject {
     return Uint8List.fromList(utf8.encode(buffer.toString()));
   }
 
+  @override
+  Iterable<GitObjectId> get referencedObjectIds => [objectId];
   @override
   GitObjectType get type => GitObjectType.tag;
 }

@@ -1,3 +1,24 @@
+## 0.2.0
+
+### Added
+- Support custom `initialBranch` on `GitRepository.init` and
+  `GitBackend.initialize` (validated across both pure-Dart and native Git
+  backends).
+- Add commit graph & ancestry helpers on `GitRepository`: `isAncestor()`,
+  `commitCount(from: ..., firstParentOnly: ...)`, and
+  `commitsAheadBehind(local, remote)` returning `GitAheadBehind`.
+- Add upstream tracking & remote default branch APIs on `GitRepository`:
+  `branchTracking(branch)` (returning `GitBranchTracking`),
+  `setBranchUpstream(branch, remote: ..., mergeRef: ...)`, and
+  `remoteDefaultBranch(remote)`.
+- Add worktree inspection & management APIs: `GitWorktree`,
+  `isSecondaryWorktree()`, and `listWorktrees()` across both backends, plus
+  native-Git `addWorktree()` and `removeWorktree()`.
+- Expose `NativeGitBackend.runGit()` as a typed escape hatch for invoking
+  arbitrary Git commands with `directory`, `executable`, `commandTimeout`, and
+  `GitProcessException` handling.
+- Add value equality (`==`, `hashCode`, `toString`) to `GitHead`.
+
 ## 0.1.1
 
 - Update package `repository` and `issue_tracker` metadata to point to

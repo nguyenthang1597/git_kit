@@ -1,7 +1,6 @@
 /// Parsed key used by the local repository configuration API.
 class GitConfigKey {
   new _({required this.section, required this.subsection, required this.name});
-
   factory parse(String value) {
     final firstDot = value.indexOf('.');
     final lastDot = value.lastIndexOf('.');
@@ -34,14 +33,13 @@ class GitConfigKey {
     );
   }
 
+  final String name;
+  final String section;
+  final String? subsection;
+
   static final _namePattern = RegExp(r'^[A-Za-z][A-Za-z0-9-]*$');
 
-  final String name;
-  final String? subsection;
-  final String section;
-
   String get canonicalName => [section, ?subsection, name].join('.');
-
   bool matches({
     required String section,
     required String? subsection,
@@ -58,11 +56,11 @@ class GitConfigKey {
 /// Git's common quoted-value escapes. Includes and advanced config extensions
 /// are retained as text but are not evaluated by the pure-Dart backend.
 class DartGitConfigDocument {
-  static final _sectionPattern = RegExp(
-    r'^\s*\[([A-Za-z][A-Za-z0-9-]*)(?:\s+"((?:[^"\\]|\\.)*)")?\]\s*(?:[#;].*)?$',
-  );
   static final _assignmentPattern = RegExp(
     r'^\s*([A-Za-z][A-Za-z0-9-]*)(?:\s*=\s*(.*)|\s+(.+))?$',
+  );
+  static final _sectionPattern = RegExp(
+    r'^\s*\[([A-Za-z][A-Za-z0-9-]*)(?:\s+"((?:[^"\\]|\\.)*)")?\]\s*(?:[#;].*)?$',
   );
 
   static String? getValue(String content, GitConfigKey key) {
@@ -315,7 +313,6 @@ class DartGitConfigDocument {
   }
 
   static String _quote(String value) => '"${_escape(value)}"';
-
   static String _escape(String value) => value
       .replaceAll(r'\', r'\\')
       .replaceAll('"', r'\"')
@@ -323,9 +320,7 @@ class DartGitConfigDocument {
       .replaceAll('\t', r'\t')
       .replaceAll('\b', r'\b')
       .replaceAll('\r', r'\r');
-
   static String _unquote(String value) => _parseValue('"$value"');
-
   static String _decodeEscape(String character) => switch (character) {
     'n' => '\n',
     't' => '\t',
@@ -335,7 +330,6 @@ class DartGitConfigDocument {
     '"' => '"',
     _ => throw const FormatException('Invalid escape in Git config value'),
   };
-
   static bool _isWhitespace(String character) =>
       character == ' ' || character == '\t';
 }

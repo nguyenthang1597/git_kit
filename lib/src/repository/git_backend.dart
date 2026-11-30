@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:git_kit/src/core/git_object_id.dart';
@@ -25,8 +26,12 @@ class GitStoredObject {
 /// Storage operations implemented by the native and pure-Dart backends.
 abstract interface class GitBackend {
   /// Initializes the repository at the configured directory.
+  ///
+  /// When [initialBranch] is provided, `HEAD` is initialized to
+  /// `refs/heads/<initialBranch>`.
   Future<void> initialize({
     GitHashAlgorithm hashAlgorithm = GitHashAlgorithm.sha1,
+    String? initialBranch,
   });
 
   /// Returns the repository's configured object hash algorithm.
@@ -141,6 +146,25 @@ abstract interface class GitBackend {
     Stream<List<int>> content, {
     required int size,
   });
+
+  /// Creates a linked worktree at [path].
+  ///
+  /// When [createBranch] is `true`, [branch] is required and a new branch is
+  /// created at [commitId] (or HEAD if omitted). When [createBranch] is `false`
+  /// and [branch] is supplied, that existing branch is checked out. When
+  /// [branch] is omitted, the worktree is created with a detached HEAD at
+  /// [commitId] (or HEAD if omitted).
+  Future<void> addWorktree(
+    Directory path, {
+    String? branch,
+    GitObjectId? commitId,
+    bool createBranch = false,
+  });
+
+  /// Removes a linked worktree at [path].
+  ///
+  /// Set [force] to remove a worktree with uncommitted local modifications.
+  Future<void> removeWorktree(Directory path, {bool force = false});
 
   /// Re-packs objects using the backend's supported object database tooling.
   Future<void> repack();

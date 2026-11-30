@@ -32,9 +32,6 @@ class GitCommit extends GitObject {
   final GitObjectId treeId;
 
   @override
-  Iterable<GitObjectId> get referencedObjectIds => [treeId, ...parentIds];
-
-  @override
   Uint8List encode() {
     final buffer = StringBuffer()..writeln('tree $treeId');
 
@@ -51,6 +48,8 @@ class GitCommit extends GitObject {
     return Uint8List.fromList(utf8.encode(buffer.toString()));
   }
 
+  @override
+  Iterable<GitObjectId> get referencedObjectIds => [treeId, ...parentIds];
   @override
   GitObjectType get type => GitObjectType.commit;
 }

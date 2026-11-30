@@ -20,7 +20,6 @@ final class GitPackIndex {
     required this.crc32Values,
     required this.idByOffset,
   });
-
   factory decode(
     List<int> contents, {
     GitHashAlgorithm algorithm = GitHashAlgorithm.sha1,
@@ -181,17 +180,16 @@ final class GitPackIndex {
   }
 
   final GitHashAlgorithm algorithm;
-  final Uint8List packChecksum;
-  final Uint32List fanout;
-  final List<GitObjectId> objectIds;
-  final List<int> offsets;
-  final List<int> sortedOffsets;
-  final Map<int, int> offsetPositions;
   final List<int> crc32Values;
+  final Uint32List fanout;
   final Map<int, GitObjectId> idByOffset;
+  final List<GitObjectId> objectIds;
+  final Map<int, int> offsetPositions;
+  final List<int> offsets;
+  final Uint8List packChecksum;
+  final List<int> sortedOffsets;
 
   bool contains(GitObjectId id) => _indexOf(id) >= 0;
-
   int? offsetFor(GitObjectId id) {
     final index = _indexOf(id);
     return index < 0 ? null : offsets[index];

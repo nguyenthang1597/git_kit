@@ -23,10 +23,10 @@ class GitDiffEntry {
   }) : oldContent = oldContent == null ? null : List.unmodifiable(oldContent),
        newContent = newContent == null ? null : List.unmodifiable(newContent);
 
+  final GitDiffChange change;
+
   /// Whether either available blob contains a NUL byte.
   final bool isBinary;
-
-  final GitDiffChange change;
 
   /// The new file bytes, or `null` when the path is deleted or a gitlink.
   final List<int>? newContent;
