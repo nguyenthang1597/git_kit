@@ -1276,6 +1276,159 @@ void main() {
     );
   });
 
+  test('finds merge bases and plans path-level three-way merges', () async {
+    final repository = await GitRepository.init(temporaryDirectory);
+    final signature = GitSignature(
+      name: 'Dart Git',
+      email: 'dart@example.test',
+      timestamp: DateTime.utc(2024),
+      timezone: '+0000',
+    );
+    Future<GitObjectId> writeTree(Map<String, GitObjectId> blobs) =>
+        repository.writeObject(
+          GitTree(
+            entries: [
+              for (final entry in blobs.entries)
+                GitTreeEntry(
+                  name: entry.key,
+                  mode: GitFileMode.regularFile,
+                  objectId: entry.value,
+                ),
+            ],
+          ),
+        );
+    Future<GitObjectId> writeCommit(
+      GitObjectId treeId,
+      String message, {
+      List<GitObjectId> parents = const [],
+    }) => repository.createCommit(
+      GitCommit(
+        treeId: treeId,
+        author: signature,
+        committer: signature,
+        message: message,
+        parentIds: parents,
+      ),
+    );
+
+    final baseBlob = await repository.writeObject(GitBlob.text('base\n'));
+    final sharedBase = await repository.writeObject(
+      GitBlob.text('shared base\n'),
+    );
+    final baseTree = await writeTree({
+      'base.txt': baseBlob,
+      'shared.txt': sharedBase,
+    });
+    final baseCommit = await repository.createCommit(
+      GitCommit(
+        treeId: baseTree,
+        author: signature,
+        committer: signature,
+        message: 'base\n',
+      ),
+      updateRef: 'refs/heads/main',
+    );
+
+    final oursBlob = await repository.writeObject(GitBlob.text('ours\n'));
+    final sharedOurs = await repository.writeObject(
+      GitBlob.text('ours changed shared\n'),
+    );
+    final oursTree = await writeTree({
+      'base.txt': baseBlob,
+      'ours.txt': oursBlob,
+      'shared.txt': sharedOurs,
+    });
+    final oursCommit = await writeCommit(
+      oursTree,
+      'ours\n',
+      parents: [baseCommit],
+    );
+
+    final theirsBlob = await repository.writeObject(GitBlob.text('theirs\n'));
+    final sharedTheirs = await repository.writeObject(
+      GitBlob.text('theirs changed shared\n'),
+    );
+    final theirsTree = await writeTree({
+      'base.txt': baseBlob,
+      'shared.txt': sharedTheirs,
+      'theirs.txt': theirsBlob,
+    });
+    final theirsCommit = await writeCommit(
+      theirsTree,
+      'theirs\n',
+      parents: [baseCommit],
+    );
+
+    expect(await repository.mergeBase(oursCommit, theirsCommit), baseCommit);
+    expect(await repository.mergeBase(oursCommit, oursCommit), oursCommit);
+    final plan = await repository.planMerge(oursCommit, theirsCommit);
+    expect(plan.mergeBaseId, baseCommit);
+    expect(plan.entries.map((entry) => entry.path), [
+      'base.txt',
+      'ours.txt',
+      'theirs.txt',
+    ]);
+    expect(plan.conflicts, hasLength(1));
+    expect(plan.conflicts.single.path, 'shared.txt');
+    expect(plan.conflicts.single.baseEntry?.objectId, sharedBase);
+    expect(plan.conflicts.single.oursEntry?.objectId, sharedOurs);
+    expect(plan.conflicts.single.theirsEntry?.objectId, sharedTheirs);
+    expect(plan.hasConflicts, isTrue);
+    expect((await repository.readIndex()).entries, isEmpty);
+
+    final nodeBlob = await repository.writeObject(GitBlob.text('file\n'));
+    final childBlob = await repository.writeObject(GitBlob.text('child\n'));
+    final nodeDirectory = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'child.txt',
+            mode: GitFileMode.regularFile,
+            objectId: childBlob,
+          ),
+        ],
+      ),
+    );
+    final fileAtNode = await writeTree({'node': nodeBlob});
+    final directoryAtNode = await repository.writeObject(
+      GitTree(
+        entries: [
+          GitTreeEntry(
+            name: 'node',
+            mode: GitFileMode.directory,
+            objectId: nodeDirectory,
+          ),
+        ],
+      ),
+    );
+    final fileCommit = await writeCommit(
+      fileAtNode,
+      'file at node\n',
+      parents: [baseCommit],
+    );
+    final directoryCommit = await writeCommit(
+      directoryAtNode,
+      'directory at node\n',
+      parents: [baseCommit],
+    );
+    final shapeConflict = await repository.planMerge(
+      fileCommit,
+      directoryCommit,
+    );
+    expect(shapeConflict.conflicts.map((conflict) => conflict.path), [
+      'node',
+      'node/child.txt',
+    ]);
+
+    final unrelatedTree = await writeTree({});
+    final unrelatedCommit = await writeCommit(unrelatedTree, 'unrelated\n');
+    expect(await repository.mergeBase(baseCommit, unrelatedCommit), isNull);
+    await expectLater(
+      repository.planMerge(baseCommit, unrelatedCommit),
+      throwsA(isA<UnsupportedGitFormatException>()),
+    );
+  });
+
   test('creates commits and updates refs with compare-and-swap', () async {
     final repository = await GitRepository.init(temporaryDirectory);
     final treeId = await repository.writeObject(GitTree(entries: []));

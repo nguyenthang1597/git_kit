@@ -155,6 +155,20 @@ rejects unsafe paths and symlink parents, and supports reverse application. It
 does not support arbitrary Git patch features such as multiple hunks, renames,
 fuzz, or mode changes.
 
+## Merge planning
+
+`mergeBase(first, second)` returns a deterministic nearest common ancestor, or
+`null` for unrelated histories. If candidates tie, the implementation compares
+combined parent distance, then maximum distance, then object ID. `planMerge(ours,
+theirs)` performs a non-mutating path-level three-way merge from that base. A
+change made on only one side is selected; differing changes to the same path are
+returned in `GitMergeResult.conflicts`, with base/ours/theirs entries. File/
+directory collisions are also reported as conflicts.
+
+This first merge implementation does not merge text within a file, create a
+merge commit, or modify the index/worktree. Unrelated histories are rejected by
+`planMerge`; callers decide how to resolve conflicts and persist a result.
+
 ## Direct refs
 
 `readRef`, `createRef`, `updateRef`, and `deleteRef` operate on fully qualified

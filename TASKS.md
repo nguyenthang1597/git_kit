@@ -60,7 +60,7 @@ tests in this repository; it does not imply full Git compatibility.
 
 - [x] Produce tree/index/worktree diffs, including binary file detection.
 - [x] Add patch generation and application.
-- [ ] Add merge-base and a documented first version of merge/conflict handling.
+- [x] Add merge-base and a documented first version of merge/conflict handling.
 - [ ] Add cherry-pick/revert operations if they fit the intended library scope.
 
 ## P2 — Object database compatibility and performance

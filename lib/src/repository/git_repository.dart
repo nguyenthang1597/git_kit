@@ -18,6 +18,7 @@ import 'package:dart_git/src/repository/git_backend.dart';
 import 'package:dart_git/src/repository/git_diff.dart';
 import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
+import 'package:dart_git/src/repository/git_merge.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
@@ -301,6 +302,119 @@ class GitRepository {
         for (final entry in worktreeEntries.entries)
           entry.key: entry.value.content,
       },
+    );
+  }
+
+  /// Finds a deterministic nearest common ancestor of two commits.
+  ///
+  /// If multiple common ancestors are equally near, the lexically smallest
+  /// object ID is selected. Returns `null` for unrelated histories.
+  Future<GitObjectId?> mergeBase(
+    GitObjectId firstCommitId,
+    GitObjectId secondCommitId,
+  ) async {
+    final firstDistances = await _ancestorDistances(firstCommitId);
+    final secondDistances = await _ancestorDistances(secondCommitId);
+    final commonAncestors = firstDistances.keys
+        .where(secondDistances.containsKey)
+        .toList();
+    if (commonAncestors.isEmpty) return null;
+    commonAncestors.sort((left, right) {
+      final leftFirst = firstDistances[left]!;
+      final leftSecond = secondDistances[left]!;
+      final rightFirst = firstDistances[right]!;
+      final rightSecond = secondDistances[right]!;
+      final byTotal = (leftFirst + leftSecond).compareTo(
+        rightFirst + rightSecond,
+      );
+      if (byTotal != 0) return byTotal;
+      final byMaximum = (leftFirst > leftSecond ? leftFirst : leftSecond)
+          .compareTo(rightFirst > rightSecond ? rightFirst : rightSecond);
+      return byMaximum != 0 ? byMaximum : left.hex.compareTo(right.hex);
+    });
+    return commonAncestors.first;
+  }
+
+  /// Plans a path-level three-way merge without changing repository state.
+  ///
+  /// A path changed differently on both sides is returned as a conflict. Text
+  /// content is not merged line-by-line. Unrelated histories are unsupported.
+  Future<GitMergeResult> planMerge(
+    GitObjectId oursCommitId,
+    GitObjectId theirsCommitId,
+  ) async {
+    final baseCommitId = await mergeBase(oursCommitId, theirsCommitId);
+    if (baseCommitId == null) {
+      throw const UnsupportedGitFormatException(
+        'Merging unrelated histories is not supported.',
+      );
+    }
+    final baseCommit = await requireCommit(baseCommitId);
+    final oursCommit = await requireCommit(oursCommitId);
+    final theirsCommit = await requireCommit(theirsCommitId);
+    final baseEntries = _entryMap(await _flattenTree(baseCommit.treeId, ''));
+    final oursEntries = _entryMap(await _flattenTree(oursCommit.treeId, ''));
+    final theirsEntries = _entryMap(
+      await _flattenTree(theirsCommit.treeId, ''),
+    );
+    final paths = <String>{
+      ...baseEntries.keys,
+      ...oursEntries.keys,
+      ...theirsEntries.keys,
+    }.toList()..sort();
+    final mergedEntries = <String, GitIndexEntry>{};
+    final conflicts = <GitMergeConflict>[];
+    for (final path in paths) {
+      final base = baseEntries[path];
+      final ours = oursEntries[path];
+      final theirs = theirsEntries[path];
+      if (_sameSnapshotEntry(ours, theirs)) {
+        if (ours != null) mergedEntries[path] = ours;
+      } else if (_sameSnapshotEntry(base, ours)) {
+        if (theirs != null) mergedEntries[path] = theirs;
+      } else if (_sameSnapshotEntry(base, theirs)) {
+        if (ours != null) mergedEntries[path] = ours;
+      } else {
+        conflicts.add(
+          GitMergeConflict(
+            path: path,
+            baseEntry: base,
+            oursEntry: ours,
+            theirsEntry: theirs,
+          ),
+        );
+      }
+    }
+    final pathCollisions = <String>{};
+    for (final path in mergedEntries.keys) {
+      var parent = '';
+      final components = path.split('/');
+      for (final component in components.take(components.length - 1)) {
+        parent = parent.isEmpty ? component : '$parent/$component';
+        if (mergedEntries.containsKey(parent)) {
+          pathCollisions
+            ..add(parent)
+            ..add(path);
+        }
+      }
+    }
+    for (final path in pathCollisions) {
+      mergedEntries.remove(path);
+      conflicts
+        ..removeWhere((conflict) => conflict.path == path)
+        ..add(
+          GitMergeConflict(
+            path: path,
+            baseEntry: baseEntries[path],
+            oursEntry: oursEntries[path],
+            theirsEntry: theirsEntries[path],
+          ),
+        );
+    }
+    return GitMergeResult(
+      mergeBaseId: baseCommitId,
+      entries: mergedEntries.values.toList(),
+      conflicts: conflicts,
     );
   }
 
@@ -1025,6 +1139,31 @@ class GitRepository {
       (left == GitFileMode.symbolicLink) !=
           (right == GitFileMode.symbolicLink) ||
       (left == GitFileMode.gitlink) != (right == GitFileMode.gitlink);
+
+  Future<Map<GitObjectId, int>> _ancestorDistances(
+    GitObjectId startCommitId,
+  ) async {
+    final distances = <GitObjectId, int>{};
+    final pending = <(GitObjectId, int)>[(startCommitId, 0)];
+    for (var index = 0; index < pending.length; index++) {
+      final (commitId, distance) = pending[index];
+      final knownDistance = distances[commitId];
+      if (knownDistance != null && knownDistance <= distance) continue;
+      distances[commitId] = distance;
+      final commit = await requireCommit(commitId);
+      for (final parentId in commit.parentIds) {
+        pending.add((parentId, distance + 1));
+      }
+    }
+    return distances;
+  }
+
+  static bool _sameSnapshotEntry(GitIndexEntry? left, GitIndexEntry? right) =>
+      left == null
+      ? right == null
+      : right != null &&
+            left.objectId == right.objectId &&
+            left.mode == right.mode;
 
   static Map<String, GitIndexEntry> _entryMap(
     Iterable<GitIndexEntry> entries,
