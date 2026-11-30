@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 
 const _usage = '''
 Usage: dart run tool/benchmark.dart [options]
@@ -36,7 +36,7 @@ Future<void> main(List<String> arguments) async {
       ? 'pure Dart'
       : 'native Git';
   stdout
-    ..writeln('dart_git benchmark')
+    ..writeln('git_kit benchmark')
     ..writeln('Backend: $backendName')
     ..writeln(
       'Blobs: ${options.objects} x ${options.payloadBytes} payload bytes',
@@ -47,9 +47,7 @@ Future<void> main(List<String> arguments) async {
     )
     ..writeln();
 
-  final directory = await Directory.systemTemp.createTemp(
-    'dart_git_benchmark_',
-  );
+  final directory = await Directory.systemTemp.createTemp('git_kit_benchmark_');
   try {
     final repository = await GitRepository.init(
       directory,
@@ -80,7 +78,7 @@ Future<void> main(List<String> arguments) async {
 
     final treeId = await repository.writeObject(GitTree(entries: const []));
     final signature = GitSignature(
-      name: 'dart_git benchmark',
+      name: 'git_kit benchmark',
       email: 'benchmark@example.invalid',
       timestamp: DateTime.utc(2024),
       timezone: '+0000',

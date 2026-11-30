@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -11,7 +11,7 @@ void main() {
 
   setUp(() async {
     temporaryDirectory = await Directory.systemTemp.createTemp(
-      'dart_git_workflow_test_',
+      'git_kit_workflow_test_',
     );
   });
 

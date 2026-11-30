@@ -24,7 +24,7 @@ jobs:
       - name: Run static analysis
         run: dart analyze --fatal-infos
       - name: Run example
-        run: dart run example/dart_git_example.dart
+        run: dart run example/git_kit_example.dart
       - name: Validate pub.dev package metadata
         run: dart pub publish --dry-run
 

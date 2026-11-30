@@ -1,4 +1,4 @@
-import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
 
 /// The symbolic or detached state of a repository's HEAD.
 class GitHead {

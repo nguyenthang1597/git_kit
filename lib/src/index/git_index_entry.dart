@@ -1,5 +1,5 @@
-import 'package:dart_git/src/core/git_file_mode.dart';
-import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_file_mode.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
 import 'package:meta/meta.dart';
 
 /// One staged path in a Git index, including its cached filesystem metadata.

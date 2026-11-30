@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/objects/git_object.dart';
-import 'package:dart_git/src/objects/git_object_type.dart';
-import 'package:dart_git/src/objects/tree_entry.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/objects/git_object.dart';
+import 'package:git_kit/src/objects/git_object_type.dart';
+import 'package:git_kit/src/objects/tree_entry.dart';
 
 class GitTree extends GitObject {
   new({required List<GitTreeEntry> entries})

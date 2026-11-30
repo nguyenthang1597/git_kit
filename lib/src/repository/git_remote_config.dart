@@ -1,6 +1,6 @@
-import 'package:dart_git/src/repository/git_exception.dart';
-import 'package:dart_git/src/repository/git_reference.dart';
-import 'package:dart_git/src/repository/git_remote.dart';
+import 'package:git_kit/src/repository/git_exception.dart';
+import 'package:git_kit/src/repository/git_reference.dart';
+import 'package:git_kit/src/repository/git_remote.dart';
 
 /// Returns Git's default fetch refspec for [name].
 String defaultRemoteFetchRefspec(String name) =>

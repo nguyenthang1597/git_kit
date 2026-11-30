@@ -1,4 +1,4 @@
-# dart_git
+# git_kit
 
 A Dart library for Git object serialization and repository object storage. The
 same `GitRepository` API can use either a pure-Dart loose-object backend or an
@@ -18,13 +18,13 @@ installed native `git` executable.
 
 ## Getting started
 
-Add `dart_git` as a dependency. The default backend is pure Dart, so no native
+Add `git_kit` as a dependency. The default backend is pure Dart, so no native
 Git installation is required:
 
 ```dart
 import 'dart:io';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 
 Future<void> main() async {
   final repository = await GitRepository.init(Directory('my_repo'));
@@ -117,7 +117,7 @@ repositories, and submodule staging are rejected or unsupported. These methods
 update the index only; they do not create commits or modify working-tree files.
 Use `writeIndexTree()` to write nested tree objects from the staged index entries
 (rejecting unresolved conflicts) before calling `createCommit(...)`. See
-`example/dart_git_example.dart` for a complete end-to-end workflow.
+`example/git_kit_example.dart` for a complete end-to-end workflow.
 
 Ignore handling supports `.gitignore` files at the worktree root and nested
 directories, plus `.git/info/exclude`. Supported patterns include `*`, `?`,
@@ -273,7 +273,7 @@ and `GitBackendType.native`. Operations fall into three categories:
 
 ## Platform support
 
-`dart_git` targets the **Dart VM (`dart:io`)** on:
+`git_kit` targets the **Dart VM (`dart:io`)** on:
 
 - **Linux** (tested in CI)
 - **Windows** (tested in CI)
@@ -288,7 +288,7 @@ Platform-specific notes:
   `chmod --`. On Windows, `core.filemode` is treated as disabled and regular
   files use mode `100644`.
 - **Line endings**: `core.autocrlf` and `.gitattributes` text filters are not
-  applied by `dart_git`; working-tree files are hashed and written as raw bytes.
+  applied by `git_kit`; working-tree files are hashed and written as raw bytes.
 - **Symbolic links**: Symlink staging and checkout are supported on platforms
   where symbolic link creation is permitted; symlinked parent directories inside
   a worktree are rejected on all platforms.

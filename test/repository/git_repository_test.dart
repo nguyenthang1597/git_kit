@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -12,9 +12,7 @@ void main() {
   late Directory temporaryDirectory;
 
   setUp(() async {
-    temporaryDirectory = await Directory.systemTemp.createTemp(
-      'dart_git_test_',
-    );
+    temporaryDirectory = await Directory.systemTemp.createTemp('git_kit_test_');
   });
 
   tearDown(() async {
@@ -2686,7 +2684,7 @@ String? _sha256GitSkipReason() {
   if (nativeSkip != null) return nativeSkip;
 
   final probeDirectory = Directory.systemTemp.createTempSync(
-    'dart_git_sha256_probe_',
+    'git_kit_sha256_probe_',
   );
   try {
     final result = Process.runSync('git', [

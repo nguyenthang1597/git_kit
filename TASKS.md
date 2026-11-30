@@ -1,4 +1,4 @@
-# dart_git implementation roadmap
+# git_kit implementation roadmap
 
 This checklist tracks the work toward a practical Git library with interchangeable
 native-Git and pure-Dart backends. “Complete” means implemented and covered by
@@ -92,7 +92,7 @@ tests in this repository; it does not imply full Git compatibility.
 
 - [x] Decide which operations must have identical semantics across backends and
       document native-only capabilities and backend differences.
-- [x] Add API examples (`example/dart_git_example.dart`), `writeIndexTree()`,
+- [x] Add API examples (`example/git_kit_example.dart`), `writeIndexTree()`,
       and end-to-end integration tests for common flows: init, stage, commit,
       branch, checkout, status, and history across both backends.
 - [x] Add platform support documentation (Linux, macOS, Windows; Dart VM only)

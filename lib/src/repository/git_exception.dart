@@ -1,4 +1,4 @@
-import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
 
 /// Base class for errors raised by repository operations.
 sealed class GitException implements Exception {

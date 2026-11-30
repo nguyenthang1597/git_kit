@@ -1,4 +1,4 @@
-name: dart_git
+name: git_kit
 description: "Git object serialization and repository storage with interchangeable pure-Dart and native-Git backends."
 version: 0.1.0
 repository: https://github.com/nguyenthang1597/dart_git

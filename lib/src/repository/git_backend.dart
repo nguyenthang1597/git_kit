@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/index/git_index.dart';
-import 'package:dart_git/src/objects/git_object.dart';
-import 'package:dart_git/src/objects/git_object_type.dart';
-import 'package:dart_git/src/repository/git_head.dart';
-import 'package:dart_git/src/repository/git_named_ref.dart';
-import 'package:dart_git/src/repository/git_remote.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/index/git_index.dart';
+import 'package:git_kit/src/objects/git_object.dart';
+import 'package:git_kit/src/objects/git_object_type.dart';
+import 'package:git_kit/src/repository/git_head.dart';
+import 'package:git_kit/src/repository/git_named_ref.dart';
+import 'package:git_kit/src/repository/git_remote.dart';
 
 /// Selects whether repository operations are performed by Git or Dart.
 enum GitBackendType { dart, native }

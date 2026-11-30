@@ -1,6 +1,6 @@
 ## 0.1.0
 
-Initial pre-1.0 release of `dart_git`.
+Initial pre-1.0 release of `git_kit`.
 
 ### Core & Objects
 - Serialize and parse typed `GitBlob`, `GitTree`, `GitCommit`, and `GitTag`

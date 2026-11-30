@@ -1,19 +1,19 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:dart_git/src/core/git_file_mode.dart';
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/core/git_signature.dart';
-import 'package:dart_git/src/objects/blob.dart';
-import 'package:dart_git/src/objects/commit.dart';
-import 'package:dart_git/src/objects/git_object.dart';
-import 'package:dart_git/src/objects/git_object_type.dart';
-import 'package:dart_git/src/objects/tag.dart';
-import 'package:dart_git/src/objects/tree.dart';
-import 'package:dart_git/src/objects/tree_entry.dart';
-import 'package:dart_git/src/repository/git_backend.dart';
-import 'package:dart_git/src/repository/git_exception.dart';
-import 'package:dart_git/src/repository/git_io_utils.dart';
+import 'package:git_kit/src/core/git_file_mode.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_signature.dart';
+import 'package:git_kit/src/objects/blob.dart';
+import 'package:git_kit/src/objects/commit.dart';
+import 'package:git_kit/src/objects/git_object.dart';
+import 'package:git_kit/src/objects/git_object_type.dart';
+import 'package:git_kit/src/objects/tag.dart';
+import 'package:git_kit/src/objects/tree.dart';
+import 'package:git_kit/src/objects/tree_entry.dart';
+import 'package:git_kit/src/repository/git_backend.dart';
+import 'package:git_kit/src/repository/git_exception.dart';
+import 'package:git_kit/src/repository/git_io_utils.dart';
 
 /// Decodes loose object content into the library's typed Git object models.
 class GitObjectParser {

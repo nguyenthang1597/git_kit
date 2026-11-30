@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/repository/git_exception.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/repository/git_exception.dart';
 
 /// Validates fully qualified Git ref names and centralizes loose-ref rules.
 abstract final class GitReferenceName {

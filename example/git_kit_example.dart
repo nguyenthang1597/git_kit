@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 
 /// Demonstrates an end-to-end repository workflow using the pure-Dart backend:
 /// init, stage, status, commit, branch, checkout, diff, tag, and history walk.
@@ -8,7 +8,7 @@ import 'package:dart_git/dart_git.dart';
 /// Pass `GitBackendType.native` to `GitRepository.init` to run the same
 /// workflow through an installed native `git` executable.
 Future<void> main() async {
-  final workspace = await Directory.systemTemp.createTemp('dart_git_example_');
+  final workspace = await Directory.systemTemp.createTemp('git_kit_example_');
   try {
     // 1. Initialize a repository (pure-Dart backend by default).
     final repository = await GitRepository.init(workspace);
@@ -51,7 +51,7 @@ Future<void> main() async {
     await repository.createBranch('feature', target: initialCommitId);
     await repository.checkoutBranch('feature');
     await File('${sourceDir.path}/app.dart')
-        .writeAsString("String greet() => 'hello, dart_git';\n");
+        .writeAsString("String greet() => 'hello, git_kit';\n");
     await repository.stage('lib/app.dart');
     final featureTreeId = await repository.writeIndexTree();
     final featureCommitId = await repository.createCommit(

@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 import 'package:test/test.dart';
 
 void main() {

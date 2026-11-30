@@ -1,7 +1,7 @@
 import 'dart:convert';
 
-import 'package:dart_git/src/core/git_file_mode.dart';
-import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_file_mode.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
 import 'package:meta/meta.dart';
 
 /// The kind of file-level change in a [GitDiff].

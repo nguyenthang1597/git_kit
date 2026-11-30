@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:dart_git/dart_git.dart';
+import 'package:git_kit/git_kit.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -13,7 +13,7 @@ void main() {
 
   setUp(() async {
     temporaryDirectory = await Directory.systemTemp.createTemp(
-      'dart_git_interop_test_',
+      'git_kit_interop_test_',
     );
   });
 
@@ -286,7 +286,7 @@ String? _sha256GitSkipReason(({int major, int minor})? version) {
     return 'Installed Git ${version.major}.${version.minor} does not support '
         'SHA-256 repositories (requires Git 2.29+).';
   }
-  final probe = Directory.systemTemp.createTempSync('dart_git_sha256_probe_');
+  final probe = Directory.systemTemp.createTempSync('git_kit_sha256_probe_');
   try {
     final result = Process.runSync('git', [
       'init',

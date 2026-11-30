@@ -1,5 +1,5 @@
-import 'package:dart_git/src/core/git_file_mode.dart';
-import 'package:dart_git/src/core/git_object_id.dart';
+import 'package:git_kit/src/core/git_file_mode.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
 
 class GitTreeEntry {
   const new({required this.name, required this.mode, required this.objectId});

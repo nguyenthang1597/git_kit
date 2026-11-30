@@ -1,5 +1,5 @@
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/index/git_index_entry.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/index/git_index_entry.dart';
 import 'package:meta/meta.dart';
 
 /// A path changed differently on both sides of a planned merge.

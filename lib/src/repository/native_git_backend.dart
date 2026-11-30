@@ -3,19 +3,19 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:dart_git/src/core/git_object_id.dart';
-import 'package:dart_git/src/index/git_index.dart';
-import 'package:dart_git/src/objects/git_object.dart';
-import 'package:dart_git/src/objects/git_object_type.dart';
-import 'package:dart_git/src/repository/git_backend.dart';
-import 'package:dart_git/src/repository/git_config.dart';
-import 'package:dart_git/src/repository/git_exception.dart';
-import 'package:dart_git/src/repository/git_head.dart';
-import 'package:dart_git/src/repository/git_io_utils.dart';
-import 'package:dart_git/src/repository/git_named_ref.dart';
-import 'package:dart_git/src/repository/git_reference.dart';
-import 'package:dart_git/src/repository/git_remote.dart';
-import 'package:dart_git/src/repository/git_remote_config.dart';
+import 'package:git_kit/src/core/git_object_id.dart';
+import 'package:git_kit/src/index/git_index.dart';
+import 'package:git_kit/src/objects/git_object.dart';
+import 'package:git_kit/src/objects/git_object_type.dart';
+import 'package:git_kit/src/repository/git_backend.dart';
+import 'package:git_kit/src/repository/git_config.dart';
+import 'package:git_kit/src/repository/git_exception.dart';
+import 'package:git_kit/src/repository/git_head.dart';
+import 'package:git_kit/src/repository/git_io_utils.dart';
+import 'package:git_kit/src/repository/git_named_ref.dart';
+import 'package:git_kit/src/repository/git_reference.dart';
+import 'package:git_kit/src/repository/git_remote.dart';
+import 'package:git_kit/src/repository/git_remote_config.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
