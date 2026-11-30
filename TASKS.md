@@ -80,12 +80,13 @@ tests in this repository; it does not imply full Git compatibility.
 
 ## P2 — Remotes and transport
 
-- [ ] Add remote configuration and remote listing.
-- [ ] Implement fetch/push over a defined transport (or delegate to native Git).
-- [ ] Decide whether pure-Dart transport is in scope; document protocol and
-      authentication support before implementation.
-- [ ] Add tests using local bare repositories and, if applicable, controlled
-      network fixtures.
+- [x] Add remote configuration and remote listing across both backends.
+- [x] Delegate fetch/push transport to native Git; the pure-Dart backend reports
+      these operations as unsupported.
+- [x] Decide that pure-Dart transport is out of scope; document supported
+      native protocols and non-interactive authentication behavior.
+- [x] Add tests using local bare repositories (SHA-1 and SHA-256) and a
+      controlled local HTTP fixture with open and authenticated endpoints.
 
 ## P3 — Public API, quality, and release
 

@@ -13,6 +13,8 @@ import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
+import 'package:dart_git/src/repository/git_remote.dart';
+import 'package:dart_git/src/repository/git_remote_config.dart';
 
 /// Git object storage delegated to the installed `git` executable.
 class NativeGitBackend implements GitBackend {
@@ -125,6 +127,218 @@ class NativeGitBackend implements GitBackend {
       parsedKey.canonicalName,
       value,
     ]);
+  }
+
+  @override
+  Future<List<GitRemote>> listRemotes() async {
+    const arguments = [
+      'config',
+      '--local',
+      '--null',
+      '--get-regexp',
+      r'^remote\.',
+    ];
+    final result = await _runGit(arguments, checkExitCode: false);
+    final output = result.stdout as String;
+    if (result.exitCode == 1 && output.isEmpty) return [];
+    if (result.exitCode != 0) {
+      throw GitProcessException(
+        arguments: arguments,
+        stderr: result.stderr as String,
+        exitCode: result.exitCode,
+      );
+    }
+
+    final entries = output.split('\x00');
+    if (entries.isNotEmpty && entries.last.isEmpty) entries.removeLast();
+    final entriesByRemote = <String, Map<String, List<String>>>{};
+    for (final entry in entries) {
+      if (entry.isEmpty) continue;
+      final separator = entry.indexOf('\n');
+      final rawKey = separator < 0 ? entry : entry.substring(0, separator);
+      final value = separator < 0 ? '' : entry.substring(separator + 1);
+      final key = GitConfigKey.parse(rawKey);
+      if (key.section != 'remote' || key.subsection == null) continue;
+      final remoteEntries = entriesByRemote.putIfAbsent(
+        key.subsection!,
+        () => <String, List<String>>{},
+      );
+      remoteEntries.putIfAbsent(key.name, () => <String>[]).add(value);
+    }
+    return buildRemotesFromConfig(entriesByRemote);
+  }
+
+  @override
+  Future<GitRemote?> getRemote(String name) async {
+    validateRemoteName(name);
+    for (final remote in await listRemotes()) {
+      if (remote.name == name) return remote;
+    }
+    return null;
+  }
+
+  @override
+  Future<GitRemote> addRemote(
+    String name,
+    String url, {
+    String? pushUrl,
+    List<String>? fetchRefspecs,
+  }) async {
+    validateRemoteName(name);
+    validateRemoteUrl(url);
+    if (pushUrl != null) validateRemoteUrl(pushUrl, argumentName: 'pushUrl');
+    final refspecs = (fetchRefspecs ?? [defaultRemoteFetchRefspec(name)])
+      ..forEach(validateRefspec);
+    if (await getRemote(name) != null) {
+      throw GitRemoteConflictException(name, 'The remote already exists.');
+    }
+
+    await _runGit([
+      'config',
+      '--local',
+      '--replace-all',
+      '--',
+      'remote.$name.url',
+      url,
+    ]);
+    if (pushUrl != null) {
+      await _runGit([
+        'config',
+        '--local',
+        '--replace-all',
+        '--',
+        'remote.$name.pushurl',
+        pushUrl,
+      ]);
+    }
+    for (final refspec in refspecs) {
+      await _runGit([
+        'config',
+        '--local',
+        '--add',
+        '--',
+        'remote.$name.fetch',
+        refspec,
+      ]);
+    }
+    return (await getRemote(name))!;
+  }
+
+  @override
+  Future<GitRemote> setRemoteUrl(String name, String url) async {
+    validateRemoteName(name);
+    validateRemoteUrl(url);
+    if (await getRemote(name) == null) {
+      throw GitRemoteNotFoundException(name);
+    }
+    await _runGit([
+      'config',
+      '--local',
+      '--replace-all',
+      '--',
+      'remote.$name.url',
+      url,
+    ]);
+    return (await getRemote(name))!;
+  }
+
+  @override
+  Future<GitRemote> setRemotePushUrl(String name, String? pushUrl) async {
+    validateRemoteName(name);
+    if (pushUrl != null) validateRemoteUrl(pushUrl, argumentName: 'pushUrl');
+    if (await getRemote(name) == null) {
+      throw GitRemoteNotFoundException(name);
+    }
+    if (pushUrl == null) {
+      final arguments = [
+        'config',
+        '--local',
+        '--unset-all',
+        '--',
+        'remote.$name.pushurl',
+      ];
+      final result = await _runGit(arguments, checkExitCode: false);
+      if (result.exitCode != 0 && result.exitCode != 5) {
+        throw GitProcessException(
+          arguments: arguments,
+          stderr: result.stderr as String,
+          exitCode: result.exitCode,
+        );
+      }
+    } else {
+      await _runGit([
+        'config',
+        '--local',
+        '--replace-all',
+        '--',
+        'remote.$name.pushurl',
+        pushUrl,
+      ]);
+    }
+    return await getRemote(name) ?? GitRemote(name: name, url: null);
+  }
+
+  @override
+  Future<bool> removeRemote(String name) async {
+    validateRemoteName(name);
+    if (await getRemote(name) == null) return false;
+    await _runGit(['remote', 'remove', '--', name]);
+    return true;
+  }
+
+  @override
+  Future<void> fetch({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool prune = false,
+    bool tags = false,
+  }) async {
+    validateRemoteTarget(remote);
+    refspecs.forEach(validateRefspec);
+    await _runGit(
+      [
+        'fetch',
+        '--quiet',
+        if (prune) '--prune',
+        if (tags) '--tags',
+        '--',
+        remote,
+        ...refspecs,
+      ],
+      environment: const {'GIT_TERMINAL_PROMPT': '0'},
+    );
+  }
+
+  @override
+  Future<void> push({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool force = false,
+    bool tags = false,
+    bool delete = false,
+  }) async {
+    validateRemoteTarget(remote);
+    if (delete && refspecs.isEmpty) {
+      throw ArgumentError.value(
+        refspecs,
+        'refspecs',
+        'Deleting remote refs requires at least one refspec.',
+      );
+    }
+    refspecs.forEach(validateRefspec);
+    await _runGit(
+      [
+        'push',
+        '--quiet',
+        if (force) '--force',
+        if (tags) '--tags',
+        if (delete) '--delete',
+        '--',
+        remote,
+        ...refspecs,
+      ],
+      environment: const {'GIT_TERMINAL_PROMPT': '0'},
+    );
   }
 
   @override
@@ -605,6 +819,7 @@ class NativeGitBackend implements GitBackend {
   Future<ProcessResult> _runGit(
     List<String> arguments, {
     List<int>? input,
+    Map<String, String>? environment,
     bool binaryOutput = false,
     bool checkExitCode = true,
   }) async {
@@ -614,6 +829,7 @@ class NativeGitBackend implements GitBackend {
         'git',
         arguments,
         workingDirectory: directory.path,
+        environment: environment,
       );
     } on ProcessException catch (error) {
       throw GitProcessException(
@@ -651,7 +867,7 @@ class NativeGitBackend implements GitBackend {
       path.startsWith(Platform.pathSeparator) ||
       (Platform.isWindows &&
           (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
-              path.startsWith(r'\\\\')));
+              path.startsWith(r'\\')));
 
   static Uint8List _bytes(Object? value) =>
       Uint8List.fromList(value! as List<int>);

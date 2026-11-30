@@ -12,6 +12,7 @@ installed native `git` executable.
 - Read packed objects in pure Dart, including base objects and OFS/REF deltas.
 - Stream blob content into and out of a repository.
 - List, create, and delete branches and lightweight or annotated tags.
+- Configure and list remotes on both backends, and fetch/push via native Git.
 - Use native Git when available, or store objects using Dart filesystem and zlib
   APIs without a Git executable.
 
@@ -86,11 +87,12 @@ Repository operations expose typed `GitException` subclasses. Use
 `GitRepositoryNotFoundException`, `GitObjectNotFoundException`,
 `GitObjectFormatException`, `GitIndexFormatException`,
 `GitIndexLockException`, `GitWorktreeConflictException`,
-`GitReferenceConflictException`,
-`GitReferenceFormatException`, `GitReferenceNotFoundException`,
-`GitOperationNotSupportedException`, `UnsupportedGitFormatException`, and
-`GitProcessException` to handle common failures. `readObject` returns `null` for
-an absent object; `requireObject` throws `GitObjectNotFoundException` instead.
+`GitReferenceConflictException`, `GitReferenceFormatException`,
+`GitReferenceNotFoundException`, `GitRemoteNotFoundException`,
+`GitRemoteConflictException`, `GitOperationNotSupportedException`,
+`UnsupportedGitFormatException`, and `GitProcessException` to handle common
+failures. `readObject` returns `null` for an absent object; `requireObject`
+throws `GitObjectNotFoundException` instead.
 
 ## Index
 
@@ -222,6 +224,38 @@ subprocess pipes. `repack()` delegates to `git repack -a -d`, and
 `GitOperationNotSupportedException` with the pure-Dart backend. Garbage
 collection follows Git's normal behavior and may eventually prune unreachable
 objects.
+
+## Remotes and transport
+
+Both backends support local remote configuration and inspection: `listRemotes()`,
+`getRemote(name)`, `addRemote(name, url, pushUrl: ..., fetchRefspecs: ...)`,
+`setRemoteUrl(name, url)`, `setRemotePushUrl(name, pushUrl)`,
+`removeRemote(name)`, and `listRemoteBranches(remote: ...)`. `addRemote`
+configures Git's default fetch refspec `+refs/heads/*:refs/remotes/<name>/*`
+unless explicit `fetchRefspecs` are supplied, and throws
+`GitRemoteConflictException` if the remote already exists. `setRemoteUrl` and
+`setRemotePushUrl` throw `GitRemoteNotFoundException` when the remote is absent;
+passing `null` to `setRemotePushUrl` clears `remote.<name>.pushurl`.
+`removeRemote` removes the `[remote "<name>"]` config section and its
+remote-tracking refs (loose refs only in the pure-Dart backend).
+`listRemoteBranches` excludes symbolic `HEAD` pointers such as
+`refs/remotes/origin/HEAD`.
+
+Pure-Dart network and wire-protocol transport is explicitly out of scope:
+packfile writing, Git protocol negotiation, SSH/TLS, and credential management
+are delegated to native Git. `fetch(...)` and `push(...)` throw
+`GitOperationNotSupportedException` with the pure-Dart backend.
+
+When using `GitBackendType.native`, `fetch` and `push` delegate to `git fetch`
+and `git push` and support the transport protocols provided by the installed Git
+executable: local filesystem paths, `file://`, `http://`, `https://`, `ssh://`,
+and SCP-style SSH (`user@host:path`). `fetch` supports custom `refspecs`,
+`prune`, and `tags`; `push` supports custom `refspecs`, `force`, `tags`, and
+`delete`. Authentication delegates to native Git's configured mechanisms (for
+example `credential.helper`, `.netrc`, `http.extraHeader`, SSH keys /
+`ssh-agent`, and `GIT_SSH_COMMAND`). Interactive terminal prompts are disabled
+with `GIT_TERMINAL_PROMPT=0` so missing or invalid credentials fail promptly
+with `GitProcessException` instead of blocking on standard input.
 
 ## Benchmarks
 

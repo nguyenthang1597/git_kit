@@ -22,6 +22,8 @@ import 'package:dart_git/src/repository/git_merge.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_object_parser.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
+import 'package:dart_git/src/repository/git_remote.dart';
+import 'package:dart_git/src/repository/git_remote_config.dart';
 import 'package:dart_git/src/repository/git_status.dart';
 import 'package:dart_git/src/repository/native_git_backend.dart';
 
@@ -882,6 +884,98 @@ class GitRepository {
   /// Sets a local config value, replacing any existing values for [key].
   Future<void> setConfig(String key, String value) =>
       backend.setConfig(key, value);
+
+  /// Lists configured remotes from local repository configuration, sorted by
+  /// remote name.
+  Future<List<GitRemote>> listRemotes() => backend.listRemotes();
+
+  /// Returns the configured remote named [name], or `null` if absent.
+  Future<GitRemote?> getRemote(String name) => backend.getRemote(name);
+
+  /// Adds a configured remote named [name] pointing to [url].
+  ///
+  /// When [fetchRefspecs] is omitted, configures Git's default fetch refspec
+  /// `+refs/heads/*:refs/remotes/<name>/*`.
+  Future<GitRemote> addRemote(
+    String name,
+    String url, {
+    String? pushUrl,
+    List<String>? fetchRefspecs,
+  }) => backend.addRemote(
+    name,
+    url,
+    pushUrl: pushUrl,
+    fetchRefspecs: fetchRefspecs,
+  );
+
+  /// Updates the primary URL of an existing remote.
+  Future<GitRemote> setRemoteUrl(String name, String url) =>
+      backend.setRemoteUrl(name, url);
+
+  /// Sets or clears (`null`) the push URL override of an existing remote.
+  Future<GitRemote> setRemotePushUrl(String name, String? pushUrl) =>
+      backend.setRemotePushUrl(name, pushUrl);
+
+  /// Removes a remote configuration and its remote-tracking refs, returning
+  /// `false` if the remote was not configured.
+  Future<bool> removeRemote(String name) => backend.removeRemote(name);
+
+  /// Fetches objects and refs from [remote] (a configured remote name or URL).
+  ///
+  /// Delegates to native Git; throws [GitOperationNotSupportedException] on
+  /// the pure-Dart backend.
+  Future<void> fetch({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool prune = false,
+    bool tags = false,
+  }) => backend.fetch(
+    remote: remote,
+    refspecs: refspecs,
+    prune: prune,
+    tags: tags,
+  );
+
+  /// Pushes refs to [remote] (a configured remote name or URL).
+  ///
+  /// Delegates to native Git; throws [GitOperationNotSupportedException] on
+  /// the pure-Dart backend.
+  Future<void> push({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool force = false,
+    bool tags = false,
+    bool delete = false,
+  }) => backend.push(
+    remote: remote,
+    refspecs: refspecs,
+    force: force,
+    tags: tags,
+    delete: delete,
+  );
+
+  /// Lists remote-tracking branches under `refs/remotes/`, or under
+  /// `refs/remotes/<remote>/` when [remote] is specified.
+  ///
+  /// Excludes symbolic `HEAD` pointers such as `refs/remotes/origin/HEAD`.
+  Future<List<GitNamedRef>> listRemoteBranches({String? remote}) async {
+    final prefix = remote == null
+        ? 'refs/remotes/'
+        : () {
+            validateRemoteName(remote);
+            return 'refs/remotes/$remote/';
+          }();
+    final refs = await _listNamedRefs(prefix);
+    final branches = <GitNamedRef>[];
+    for (final ref in refs) {
+      if ((ref.name == 'HEAD' || ref.name.endsWith('/HEAD')) &&
+          await backend.readSymbolicRef('$prefix${ref.name}') != null) {
+        continue;
+      }
+      branches.add(ref);
+    }
+    return branches;
+  }
 
   /// Lists local branches using short names such as `main` or `topic/feature`.
   Future<List<GitNamedRef>> listBranches() => _listNamedRefs('refs/heads/');

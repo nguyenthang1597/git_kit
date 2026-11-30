@@ -22,6 +22,7 @@ export 'src/repository/git_exception.dart';
 export 'src/repository/git_head.dart';
 export 'src/repository/git_merge.dart';
 export 'src/repository/git_named_ref.dart';
+export 'src/repository/git_remote.dart';
 export 'src/repository/git_repository.dart';
 export 'src/repository/git_status.dart';
 export 'src/repository/native_git_backend.dart';

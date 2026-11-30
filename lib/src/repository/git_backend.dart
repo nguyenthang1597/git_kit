@@ -7,6 +7,7 @@ import 'package:dart_git/src/objects/git_object.dart';
 import 'package:dart_git/src/objects/git_object_type.dart';
 import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
+import 'package:dart_git/src/repository/git_remote.dart';
 
 /// Selects whether repository operations are performed by Git or Dart.
 enum GitBackendType { dart, native }
@@ -48,6 +49,51 @@ abstract interface class GitBackend {
 
   /// Sets [key] in the repository's local configuration.
   Future<void> setConfig(String key, String value);
+
+  /// Lists configured remotes from the repository's local configuration,
+  /// sorted by remote name.
+  Future<List<GitRemote>> listRemotes();
+
+  /// Returns the configured remote named [name], or `null` if absent.
+  Future<GitRemote?> getRemote(String name);
+
+  /// Adds a remote named [name] pointing to [url].
+  ///
+  /// When [fetchRefspecs] is omitted, Git's default refspec
+  /// `+refs/heads/*:refs/remotes/<name>/*` is configured.
+  Future<GitRemote> addRemote(
+    String name,
+    String url, {
+    String? pushUrl,
+    List<String>? fetchRefspecs,
+  });
+
+  /// Updates the primary URL of an existing remote.
+  Future<GitRemote> setRemoteUrl(String name, String url);
+
+  /// Sets or clears (`null`) the push URL override of an existing remote.
+  Future<GitRemote> setRemotePushUrl(String name, String? pushUrl);
+
+  /// Removes a remote configuration and its remote-tracking refs, returning
+  /// `false` if the remote was not configured.
+  Future<bool> removeRemote(String name);
+
+  /// Fetches objects and refs from [remote] (a configured remote name or URL).
+  Future<void> fetch({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool prune = false,
+    bool tags = false,
+  });
+
+  /// Pushes refs to [remote] (a configured remote name or URL).
+  Future<void> push({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool force = false,
+    bool tags = false,
+    bool delete = false,
+  });
 
   /// Lists direct refs under [prefix], returning fully qualified ref names.
   Future<List<GitNamedRef>> listRefs(String prefix);

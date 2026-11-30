@@ -17,6 +17,8 @@ import 'package:dart_git/src/repository/git_exception.dart';
 import 'package:dart_git/src/repository/git_head.dart';
 import 'package:dart_git/src/repository/git_named_ref.dart';
 import 'package:dart_git/src/repository/git_reference.dart';
+import 'package:dart_git/src/repository/git_remote.dart';
+import 'package:dart_git/src/repository/git_remote_config.dart';
 
 /// Git loose-object storage implemented with Dart's filesystem and zlib APIs.
 class DartGitBackend implements GitBackend {
@@ -221,6 +223,200 @@ class DartGitBackend implements GitBackend {
         : '';
     final updated = DartGitConfigDocument.setValue(original, parsedKey, value);
     await configFile.writeAsString(updated, flush: true);
+  }
+
+  @override
+  Future<List<GitRemote>> listRemotes() async {
+    final configFile = await _configFile();
+    if (!configFile.existsSync()) return [];
+    final content = await configFile.readAsString();
+    return buildRemotesFromConfig(
+      DartGitConfigDocument.getSubsectionEntries(content, 'remote'),
+    );
+  }
+
+  @override
+  Future<GitRemote?> getRemote(String name) async {
+    validateRemoteName(name);
+    for (final remote in await listRemotes()) {
+      if (remote.name == name) return remote;
+    }
+    return null;
+  }
+
+  @override
+  Future<GitRemote> addRemote(
+    String name,
+    String url, {
+    String? pushUrl,
+    List<String>? fetchRefspecs,
+  }) async {
+    validateRemoteName(name);
+    validateRemoteUrl(url);
+    if (pushUrl != null) validateRemoteUrl(pushUrl, argumentName: 'pushUrl');
+    final refspecs = (fetchRefspecs ?? [defaultRemoteFetchRefspec(name)])
+      ..forEach(validateRefspec);
+
+    final configFile = await _configFile();
+    final original = configFile.existsSync()
+        ? await configFile.readAsString()
+        : '';
+    final existing = DartGitConfigDocument.getSubsectionEntries(
+      original,
+      'remote',
+    );
+    if (existing.containsKey(name)) {
+      throw GitRemoteConflictException(name, 'The remote already exists.');
+    }
+
+    var updated = DartGitConfigDocument.setValue(
+      original,
+      GitConfigKey.parse('remote.$name.url'),
+      url,
+    );
+    if (pushUrl != null) {
+      updated = DartGitConfigDocument.setValue(
+        updated,
+        GitConfigKey.parse('remote.$name.pushurl'),
+        pushUrl,
+      );
+    }
+    final fetchKey = GitConfigKey.parse('remote.$name.fetch');
+    for (final refspec in refspecs) {
+      updated = DartGitConfigDocument.addValue(updated, fetchKey, refspec);
+    }
+    await configFile.writeAsString(updated, flush: true);
+    return GitRemote(
+      name: name,
+      url: url,
+      pushUrl: pushUrl,
+      fetchRefspecs: refspecs,
+    );
+  }
+
+  @override
+  Future<GitRemote> setRemoteUrl(String name, String url) async {
+    validateRemoteName(name);
+    validateRemoteUrl(url);
+    final configFile = await _configFile();
+    final original = configFile.existsSync()
+        ? await configFile.readAsString()
+        : '';
+    final existing = DartGitConfigDocument.getSubsectionEntries(
+      original,
+      'remote',
+    );
+    if (!existing.containsKey(name)) {
+      throw GitRemoteNotFoundException(name);
+    }
+    final updated = DartGitConfigDocument.setValue(
+      original,
+      GitConfigKey.parse('remote.$name.url'),
+      url,
+    );
+    await configFile.writeAsString(updated, flush: true);
+    return (await getRemote(name))!;
+  }
+
+  @override
+  Future<GitRemote> setRemotePushUrl(String name, String? pushUrl) async {
+    validateRemoteName(name);
+    if (pushUrl != null) validateRemoteUrl(pushUrl, argumentName: 'pushUrl');
+    final configFile = await _configFile();
+    final original = configFile.existsSync()
+        ? await configFile.readAsString()
+        : '';
+    final existing = DartGitConfigDocument.getSubsectionEntries(
+      original,
+      'remote',
+    );
+    if (!existing.containsKey(name)) {
+      throw GitRemoteNotFoundException(name);
+    }
+    final key = GitConfigKey.parse('remote.$name.pushurl');
+    final updated = pushUrl == null
+        ? DartGitConfigDocument.unsetAll(original, key)
+        : DartGitConfigDocument.setValue(original, key, pushUrl);
+    await configFile.writeAsString(updated, flush: true);
+    return await getRemote(name) ?? GitRemote(name: name, url: null);
+  }
+
+  @override
+  Future<bool> removeRemote(String name) async {
+    validateRemoteName(name);
+    final configFile = await _configFile();
+    if (!configFile.existsSync()) return false;
+    final original = await configFile.readAsString();
+    final existing = DartGitConfigDocument.getSubsectionEntries(
+      original,
+      'remote',
+    );
+    if (!existing.containsKey(name)) return false;
+
+    final updated = DartGitConfigDocument.removeSection(
+      original,
+      'remote',
+      name,
+    );
+    await configFile.writeAsString(updated, flush: true);
+
+    final gitDirectory = await _resolveGitDirectory();
+    if (gitDirectory != null) {
+      final commonDirectory = await _commonGitDirectory(gitDirectory);
+      final remotesRoot = Directory(
+        '${commonDirectory.path}${Platform.pathSeparator}refs'
+        '${Platform.pathSeparator}remotes',
+      );
+      final remoteRefsDirectory = Directory(
+        '${remotesRoot.path}${Platform.pathSeparator}'
+        '${name.split('/').join(Platform.pathSeparator)}',
+      );
+      if (remoteRefsDirectory.existsSync()) {
+        await remoteRefsDirectory.delete(recursive: true);
+        await _pruneEmptyDirectories(
+          remoteRefsDirectory.parent,
+          stopAt: remotesRoot,
+        );
+      }
+    }
+    return true;
+  }
+
+  @override
+  Future<void> fetch({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool prune = false,
+    bool tags = false,
+  }) async {
+    throw const GitOperationNotSupportedException('fetch');
+  }
+
+  @override
+  Future<void> push({
+    String remote = 'origin',
+    List<String> refspecs = const [],
+    bool force = false,
+    bool tags = false,
+    bool delete = false,
+  }) async {
+    throw const GitOperationNotSupportedException('push');
+  }
+
+  Future<void> _pruneEmptyDirectories(
+    Directory directory, {
+    required Directory stopAt,
+  }) async {
+    var current = directory.absolute;
+    final stopPath = stopAt.absolute.path;
+    while (current.path != stopPath && current.path.startsWith(stopPath)) {
+      if (!current.existsSync()) break;
+      if (current.listSync(followLinks: false).isNotEmpty) break;
+      await current.delete();
+      final parent = current.parent;
+      if (parent.path == current.path) break;
+      current = parent;
+    }
   }
 
   @override
@@ -985,7 +1181,7 @@ class DartGitBackend implements GitBackend {
       path.startsWith(Platform.pathSeparator) ||
       (Platform.isWindows &&
           (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(path) ||
-              path.startsWith(r'\\\\')));
+              path.startsWith(r'\\')));
 
   static GitObjectType _parseType(String value) =>
       GitObjectType.values.firstWhere((type) => type.name == value);

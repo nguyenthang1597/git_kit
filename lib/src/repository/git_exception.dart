@@ -89,6 +89,20 @@ final class GitReferenceNotFoundException extends GitException {
   final String reference;
 }
 
+/// Raised when an operation requires a remote that is not configured.
+final class GitRemoteNotFoundException extends GitException {
+  const new(this.remote) : super('Git remote "$remote" was not found.');
+
+  final String remote;
+}
+
+/// Raised when a remote configuration operation conflicts with existing state.
+final class GitRemoteConflictException extends GitException {
+  const new(this.remote, super.message);
+
+  final String remote;
+}
+
 /// Raised when invoking the native `git` executable fails.
 final class GitProcessException extends GitException {
   new({

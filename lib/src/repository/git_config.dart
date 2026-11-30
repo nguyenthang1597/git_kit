@@ -66,9 +66,14 @@ class DartGitConfigDocument {
   );
 
   static String? getValue(String content, GitConfigKey key) {
+    final values = getValues(content, key);
+    return values.isEmpty ? null : values.last;
+  }
+
+  static List<String> getValues(String content, GitConfigKey key) {
     String? section;
     String? subsection;
-    String? value;
+    final values = <String>[];
 
     for (final line in content.split('\n')) {
       final parsedSection = _parseSection(line);
@@ -93,10 +98,51 @@ class DartGitConfigDocument {
           )) {
         continue;
       }
-      value = _parseValue(assignment.$2);
+      values.add(_parseValue(assignment.$2));
     }
 
-    return value;
+    return values;
+  }
+
+  /// Reads all entries grouped by subsection and lowercased key name under
+  /// [section]. Sections without a subsection are ignored.
+  static Map<String, Map<String, List<String>>> getSubsectionEntries(
+    String content,
+    String section,
+  ) {
+    final targetSection = section.toLowerCase();
+    String? currentSection;
+    String? currentSubsection;
+    final entriesBySubsection = <String, Map<String, List<String>>>{};
+
+    for (final line in content.split('\n')) {
+      final parsedSection = _parseSection(line);
+      if (parsedSection != null) {
+        currentSection = parsedSection.$1;
+        currentSubsection = parsedSection.$2;
+        continue;
+      }
+      if (line.trimLeft().startsWith('[')) {
+        currentSection = null;
+        currentSubsection = null;
+        continue;
+      }
+
+      if (currentSection != targetSection || currentSubsection == null) {
+        continue;
+      }
+      final assignment = _parseAssignment(line);
+      if (assignment == null) continue;
+      final keyName = assignment.$1.toLowerCase();
+      final value = _parseValue(assignment.$2);
+      final sectionEntries = entriesBySubsection.putIfAbsent(
+        currentSubsection,
+        () => <String, List<String>>{},
+      );
+      sectionEntries.putIfAbsent(keyName, () => <String>[]).add(value);
+    }
+
+    return entriesBySubsection;
   }
 
   static String setValue(String content, GitConfigKey key, String value) {
@@ -104,9 +150,7 @@ class DartGitConfigDocument {
       throw ArgumentError.value(value, 'value', 'Cannot contain NUL');
     }
 
-    final lines = content.split('\n');
-    if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
-
+    final lines = _splitLines(content);
     var section = '';
     String? subsection;
     var replaced = false;
@@ -144,15 +188,134 @@ class DartGitConfigDocument {
     }
 
     if (!replaced) {
-      if (output.isNotEmpty && output.last.trim().isNotEmpty) {
-        output.add('');
-      }
-      output
-        ..add(_sectionHeader(key))
-        ..add('\t${key.name} = ${_quote(value)}');
+      _insertInSectionOrAppend(output, key, '\t${key.name} = ${_quote(value)}');
     }
 
     return '${output.join('\n')}\n';
+  }
+
+  static String addValue(String content, GitConfigKey key, String value) {
+    if (value.contains('\x00')) {
+      throw ArgumentError.value(value, 'value', 'Cannot contain NUL');
+    }
+
+    final output = _splitLines(content);
+    _insertInSectionOrAppend(output, key, '\t${key.name} = ${_quote(value)}');
+    return '${output.join('\n')}\n';
+  }
+
+  static String unsetAll(String content, GitConfigKey key) {
+    final lines = _splitLines(content);
+    var section = '';
+    String? subsection;
+    final output = <String>[];
+
+    for (final line in lines) {
+      final parsedSection = _parseSection(line);
+      if (parsedSection != null) {
+        section = parsedSection.$1;
+        subsection = parsedSection.$2;
+        output.add(line);
+        continue;
+      }
+      if (line.trimLeft().startsWith('[')) {
+        section = '';
+        subsection = null;
+        output.add(line);
+        continue;
+      }
+
+      final assignment = section.isEmpty ? null : _parseAssignment(line);
+      if (assignment != null &&
+          key.matches(
+            section: section,
+            subsection: subsection,
+            name: assignment.$1,
+          )) {
+        continue;
+      }
+      output.add(line);
+    }
+
+    return output.isEmpty ? '' : '${output.join('\n')}\n';
+  }
+
+  static String removeSection(
+    String content,
+    String section,
+    String? subsection,
+  ) {
+    final targetSection = section.toLowerCase();
+    final lines = _splitLines(content);
+    var skipping = false;
+    final output = <String>[];
+
+    for (final line in lines) {
+      final parsedSection = _parseSection(line);
+      if (parsedSection != null) {
+        skipping =
+            parsedSection.$1 == targetSection && parsedSection.$2 == subsection;
+        if (!skipping) output.add(line);
+        continue;
+      }
+      if (line.trimLeft().startsWith('[')) {
+        skipping = false;
+        output.add(line);
+        continue;
+      }
+      if (!skipping) output.add(line);
+    }
+
+    while (output.isNotEmpty && output.last.trim().isEmpty) {
+      output.removeLast();
+    }
+    return output.isEmpty ? '' : '${output.join('\n')}\n';
+  }
+
+  static List<String> _splitLines(String content) {
+    final lines = content.split('\n');
+    if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
+    return lines;
+  }
+
+  static void _insertInSectionOrAppend(
+    List<String> lines,
+    GitConfigKey key,
+    String formattedAssignment,
+  ) {
+    var inTargetSection = false;
+    var lastInsertIndex = -1;
+
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      final parsedSection = _parseSection(line);
+      if (parsedSection != null) {
+        inTargetSection =
+            parsedSection.$1 == key.section &&
+            parsedSection.$2 == key.subsection;
+        if (inTargetSection) lastInsertIndex = index + 1;
+        continue;
+      }
+      if (line.trimLeft().startsWith('[')) {
+        inTargetSection = false;
+        continue;
+      }
+      if (inTargetSection && line.trim().isNotEmpty) {
+        lastInsertIndex = index + 1;
+      }
+    }
+
+    if (lastInsertIndex >= 0) {
+      lines.insert(lastInsertIndex, formattedAssignment);
+      return;
+    }
+
+    if (lines.isNotEmpty && lines.last.trim().isNotEmpty) {
+      lines.add('');
+    }
+    lines
+      ..add(_sectionHeader(key))
+      ..add(formattedAssignment);
   }
 
   static (String, String?)? _parseSection(String line) {
